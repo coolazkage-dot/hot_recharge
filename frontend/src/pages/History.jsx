@@ -1,85 +1,208 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import AppShell from '../components/Layout/AppShell';
-import { getTransactions } from '../api/recharge';
+import { getTransactions, syncOfflineQueue } from '../api/recharge';
+import { useFeedback } from '../context/ToastContext';
+
+const FILTERS = ['ALL', 'AIRTIME', 'BUNDLE', 'ZESA', 'VOUCHER', 'DEPOSIT', 'OFFLINE'];
+const HISTORY_CACHE_KEY = 'hot_tx_history_cache';
 
 export default function History() {
-  const [txs, setTxs] = useState([]);
+  const [txs, setTxs] = useState(() => {
+    try {
+      const cached = localStorage.getItem(HISTORY_CACHE_KEY);
+      return cached ? JSON.parse(cached) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [filter, setFilter] = useState('ALL');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    loadTxs();
-  }, []);
+  const { showToast } = useFeedback();
 
-  const loadTxs = async () => {
+  const loadTxs = useCallback(async () => {
     setLoading(true);
     try {
       const data = await getTransactions();
-      setTxs(data || []);
+      const list = data || [];
+      setTxs(list);
+      try {
+        localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(list.slice(0, 100)));
+      } catch {
+        // ignore storage quota errors
+      }
     } catch {
-      // ignore
+      // Keep offline cached transactions visible when network is unavailable
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  const copyTokenOrPin = (value) => {
+    navigator.clipboard
+      ?.writeText(value)
+      .then(() => showToast('Token / PIN copied to clipboard!'))
+      .catch(() => showToast(`Copied: ${value}`));
   };
+
+  useEffect(() => {
+    loadTxs();
+  }, [loadTxs]);
+
+  const handleSyncOffline = async () => {
+    try {
+      const res = await syncOfflineQueue();
+      showToast(res.message || `Synced ${res.synced || 0} offline transaction(s)`);
+      loadTxs();
+    } catch (err) {
+      showToast(err.message || 'Sync failed');
+    }
+  };
+
+  const filtered = txs.filter((tx) => {
+    if (filter === 'ALL') return true;
+    if (filter === 'OFFLINE') return Boolean(tx.is_offline) || tx.status === 'OFFLINE_QUEUED';
+    return tx.category === filter;
+  });
 
   return (
     <AppShell>
       <div className="card-section">
         <div className="section-title">
-          <span>📋 Transaction Audit & History</span>
-          <button className="btn-secondary" style={{ fontSize: '11px', padding: '4px 8px' }} onClick={loadTxs}>
-            Refresh
-          </button>
+          <span>📋 Transaction Audit &amp; History</span>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <button type="button" className="btn-secondary" style={{ fontSize: '11px', padding: '4px 8px' }} onClick={handleSyncOffline}>
+              Sync Queue
+            </button>
+            <button type="button" className="btn-secondary" style={{ fontSize: '11px', padding: '4px 8px' }} onClick={loadTxs}>
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+          {FILTERS.map((f) => (
+            <button
+              key={f}
+              type="button"
+              className="btn-secondary"
+              style={{
+                fontSize: '10px',
+                padding: '4px 8px',
+                borderColor: filter === f ? 'var(--primary)' : undefined,
+                color: filter === f ? 'var(--primary)' : undefined,
+              }}
+              onClick={() => setFilter(f)}
+            >
+              {f}
+            </button>
+          ))}
         </div>
 
         {loading ? (
-          <div style={{ textAlign: 'center', color: '#666', padding: '20px' }}>Loading history...</div>
-        ) : txs.length === 0 ? (
-          <div style={{ textAlign: 'center', color: '#666', padding: '20px' }}>No transactions recorded yet</div>
+          <div className="empty-state">Loading history...</div>
+        ) : filtered.length === 0 ? (
+          <div className="empty-state">No transactions match this filter</div>
         ) : (
-          txs.map((tx) => (
-            <div
-              key={tx.id}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '12px 0',
-                borderBottom: '1px solid #252533'
-              }}
-            >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{
-                    fontSize: '10px',
-                    fontWeight: '700',
-                    padding: '2px 6px',
-                    borderRadius: '4px',
-                    background: tx.category === 'ZESA' ? '#FF9500' : '#007AFF',
-                    color: '#FFF'
-                  }}>
-                    {tx.category}
-                  </span>
-                  <strong>{tx.target_identifier}</strong>
+          filtered.map((tx) => {
+            const catColor =
+              tx.category === 'ZESA'
+                ? 'var(--zesa)'
+                : tx.category === 'VOUCHER' || tx.category === 'DEPOSIT'
+                ? 'var(--success)'
+                : '#007AFF';
+            const statusColor =
+              tx.status === 'SUCCESS'
+                ? 'var(--success)'
+                : tx.status === 'FAILED'
+                ? 'var(--danger)'
+                : 'var(--warning)';
+
+            return (
+              <div
+                key={tx.id}
+                style={{
+                  padding: '12px 0',
+                  borderBottom: '1px solid var(--card-border)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span
+                        style={{
+                          fontSize: '10px',
+                          fontWeight: '700',
+                          padding: '2px 6px',
+                          borderRadius: '4px',
+                          background: catColor,
+                          color: '#FFF',
+                        }}
+                      >
+                        {tx.category}
+                      </span>
+                      <strong style={{ color: 'var(--text-main)' }}>{tx.target_identifier}</strong>
+                    </div>
+                    <div className="helper-sub" style={{ marginTop: '2px' }}>
+                      {tx.created_at?.slice(0, 16).replace('T', ' ')} • Ref: {tx.external_reference || tx.id.slice(0, 8)}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right' }}>
+                    <div style={{ fontWeight: '700', fontSize: '14px', color: 'var(--text-main)' }}>
+                      {tx.currency} {Number(tx.amount).toFixed(2)}
+                    </div>
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        marginTop: '2px',
+                        fontSize: '10px',
+                        fontWeight: '800',
+                        padding: '2px 7px',
+                        borderRadius: '999px',
+                        color: '#FFF',
+                        background: statusColor,
+                      }}
+                    >
+                      {tx.status}
+                    </span>
+                  </div>
                 </div>
-                <div style={{ fontSize: '11px', color: '#8E8E93', marginTop: '2px' }}>
-                  {tx.created_at?.slice(0, 16).replace('T', ' ')} • Ref: {tx.external_reference || tx.id.slice(0, 8)}
-                </div>
+
+                {tx.status === 'FAILED' && (tx.error_message || tx.failure_reason) && (
+                  <div style={{ marginTop: '6px', fontSize: '11px', color: 'var(--danger)', fontWeight: '600' }}>
+                    Reason: {tx.error_message || tx.failure_reason}
+                  </div>
+                )}
+
+                {tx.token_or_pin && (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '8px',
+                      background: 'var(--token-bg)',
+                      padding: '6px 10px',
+                      borderRadius: '6px',
+                    }}
+                  >
+                    <code style={{ fontSize: '12px', fontWeight: '800', color: 'var(--token-color)' }}>
+                      {tx.token_or_pin}
+                    </code>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ fontSize: '10px', padding: '3px 8px' }}
+                      onClick={() => copyTokenOrPin(tx.token_or_pin)}
+                    >
+                      📋 Copy
+                    </button>
+                  </div>
+                )}
               </div>
-              <div style={{ textAlign: 'right' }}>
-                <div style={{ fontWeight: '700', fontSize: '14px' }}>
-                  {tx.currency} {Number(tx.amount).toFixed(2)}
-                </div>
-                <div style={{
-                  fontSize: '12px',
-                  fontWeight: '600',
-                  color: tx.status === 'SUCCESS' ? '#34C759' : '#FF9500'
-                }}>
-                  {tx.status}
-                </div>
-              </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </AppShell>

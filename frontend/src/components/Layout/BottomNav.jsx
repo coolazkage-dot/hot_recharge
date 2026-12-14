@@ -9,11 +9,12 @@ const NAV_ITEMS = [
   { path: '/security', icon: '🔐', label: 'Security' },
   { path: '/chain', icon: '⛓️', label: 'Chain' },
   { path: '/history', icon: '📋', label: 'History' },
+  { path: '/wallpapers', icon: '🎨', label: 'Themes' },
 ];
 
 export default function BottomNav() {
   return (
-    <nav className="bottom-nav">
+    <nav className="bottom-nav" aria-label="Main navigation">
       {NAV_ITEMS.map((item) => (
         <NavLink
           key={item.path}

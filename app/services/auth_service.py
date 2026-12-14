@@ -1,7 +1,11 @@
 """
-Auth Service — password hashing, session management.
-Secure HTTP-only signed cookie sessions via itsdangerous.TimestampSigner.
+Auth Service — password hashing, session management, server-side revocation.
+Secure HTTP-only signed cookie sessions via itsdangerous.TimestampSigner + SQLite session table.
 """
+
+from datetime import datetime, timedelta, timezone
+import json
+import secrets
 from typing import Optional
 
 import bcrypt
@@ -11,28 +15,39 @@ from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
 from app.config import config
 from app.services.storage_service import storage_service
 
-SESSION_MAX_AGE = 60 * 60 * 24 * 7  # 7 days in seconds
+SESSION_MAX_AGE = config.SESSION_MAX_AGE_SECONDS
 
 signer = TimestampSigner(config.SECRET_KEY)
 
 
 def hash_password(plain: str) -> str:
-    return bcrypt.hashpw(plain.encode(), bcrypt.gensalt()).decode()
+    return bcrypt.hashpw(plain.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain: str, hashed: str) -> bool:
-    return bcrypt.checkpw(plain.encode(), hashed.encode())
-
-
-def create_session_token(user_id: int) -> str:
-    return signer.sign(str(user_id)).decode()
-
-
-def decode_session_token(token: str) -> Optional[int]:
     try:
-        value = signer.unsign(token, max_age=SESSION_MAX_AGE)
-        return int(value)
-    except (BadSignature, SignatureExpired):
+        return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+    except ValueError:
+        return False
+
+
+def create_session_token(user_id: int, user_agent: str = "") -> str:
+    jti = secrets.token_hex(16)
+    expires_at = (datetime.now(timezone.utc) + timedelta(seconds=SESSION_MAX_AGE)).isoformat()
+    storage_service.create_session(jti=jti, user_id=user_id, expires_at=expires_at, user_agent=user_agent)
+    payload = json.dumps({"uid": user_id, "jti": jti}, separators=(",", ":"))
+    return signer.sign(payload).decode("utf-8")
+
+
+def decode_session_token(token: str) -> Optional[tuple[int, Optional[str]]]:
+    try:
+        raw = signer.unsign(token, max_age=SESSION_MAX_AGE).decode("utf-8")
+        if raw.isdigit():
+            # Legacy integer token format fallback
+            return int(raw), None
+        data = json.loads(raw)
+        return int(data["uid"]), data.get("jti")
+    except (BadSignature, SignatureExpired, ValueError, KeyError, json.JSONDecodeError):
         return None
 
 
@@ -40,10 +55,26 @@ def get_current_user(request: Request) -> Optional[dict]:
     token = request.cookies.get("hot_session")
     if not token:
         return None
-    user_id = decode_session_token(token)
-    if user_id is None:
+    parsed = decode_session_token(token)
+    if parsed is None:
         return None
-    return storage_service.get_user_by_id(user_id)
+    user_id, jti = parsed
+    if jti is not None and not storage_service.is_session_valid(jti, user_id):
+        return None
+    user = storage_service.get_user_by_id(user_id)
+    if not user or not user.get("is_active", 1):
+        return None
+    user["_session_jti"] = jti
+    return user
+
+
+def revoke_request_session(request: Request) -> None:
+    token = request.cookies.get("hot_session")
+    if not token:
+        return
+    parsed = decode_session_token(token)
+    if parsed and parsed[1]:
+        storage_service.revoke_session(parsed[1])
 
 
 def require_auth(request: Request) -> dict:

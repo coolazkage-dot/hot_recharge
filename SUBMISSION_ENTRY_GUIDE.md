@@ -1,48 +1,52 @@
 # CSZ Hackathon Official Submission Entry Guide
 **Project Name:** HOT Recharge Mobile  
-**App Identifier for Anonymous Judging:** `HOT-123456789-1.0`  
+**App Identifier for Anonymous Judging:** `HOT-123456789-1.0` (configured via `APP_IDENTIFIER`)  
 **Submission Category:** Round 1 Proof of Concept & Round 2 Production App  
 
 ---
 
-## 📋 Evaluation Checklist for Judges
+## 1. Configuring `APP_IDENTIFIER`
 
-| Evaluation Criterion | Implementation Details | Verified |
-| :--- | :--- | :---: |
-| **Anonymous Identification** | Uses `HOT-123456789-1.0` as top badge, header, and system config. | ✅ |
-| **Android API 24 / < 2GB RAM** | Memory benchmark proves < 5 MB RAM (< 0.01% of 2GB). Cold startup 7.48 ms. | ✅ |
-| **MVVM Architecture** | Clean models, services, viewmodels, and reactive views. | ✅ |
-| **HOT v3 API Integration** | Full REST contracts: auth, stock float, airtime, bundles, ZESA, status. | ✅ |
-| **All Networks & Services** | Econet, NetOne, Telecel auto-detect; ZESA prepaid electricity tokens. | ✅ |
-| **Stock Balances** | Live USD ($5.00) and ZWG (50.00 ZWG) testing float display. | ✅ |
-| **Token & PIN Display** | Formatted 20-digit ZESA tokens (`XXXX-XXXX-XXXX-XXXX-XXXX`), 1-tap copy & WhatsApp share. | ✅ |
-| **Security & Tamper Proof** | AES-256-GCM AEAD encryption. 100% security test pass. Zero security failure. | ✅ |
-| **Zero-Data Fallback** | Instant USSD dial string generator (`*188#`, `*151#`) & SMS gateway bridge. | ✅ |
-| **Offline Encrypted Queue** | Queues offline payments, deduplicates via idempotency keys on reconnect. | ✅ |
-| **Cool Wallpapers Feature** | User-requested procedural AMOLED tech wallpapers with 1-tap app theme switch. | ✅ |
+Set a single environment variable before running or packaging:
+```bash
+export APP_IDENTIFIER=HOT-<ACCOUNT_ID>-1.0
+```
+`app/config.py`, `build_all.sh`, `build_all.bat`, and `package_submission.py` all read `APP_IDENTIFIER` automatically (defaulting to `HOT-123456789-1.0`).
 
 ---
 
-## 🏃 How to Evaluate This Entry
+## 2. Evaluation Checklist for Judges
 
-### Option A: The Full Interactive Mobile Experience
+| Evaluation Criterion | Implementation Details | Verified |
+| :--- | :--- | :---: |
+| **Anonymous Identification** | Uses `APP_IDENTIFIER` (`HOT-123456789-1.0`) in headers, UI, builds, and packager; zero personal/team metadata. | ✅ |
+| **Android API 24 / < 2GB RAM** | Capacitor Android (`minSdkVersion = 24`), `es2015` + `@vitejs/plugin-legacy`, `.low-ram` mode, and `0.005 MB` ViewModel init footprint. | ✅ |
+| **MVVM Architecture** | Strict separation: `app/models`, `app/views`, `app/viewmodels`, `app/services` (`tests/test_mvvm_architecture.py`). | ✅ |
+| **HOT v3 API Integration** | Full REST contracts: auth, stock float, airtime, bundles, ZESA, status, plus embedded `mock_hot_server.py`. | ✅ |
+| **All Networks & Services** | Econet, NetOne, Telecel, TelOne auto-detect; ZESA prepaid electricity tokens; virtual cards. | ✅ |
+| **All Stock Balances** | Displays both Personal Wallet (USD/ZWG) and HOT v3 Provider Stock Balances (USD/ZWG across all networks) in `Wallet.jsx`. | ✅ |
+| **Token, PIN & Status History** | Clear `SUCCESS`/`FAILED` badges with failure reasons, 20-digit ZESA tokens & voucher PINs with 1-tap Copy and offline cache. | ✅ |
+| **Security & Tamper Proof** | AES-256-GCM AEAD offline queue encryption, `bcrypt` password/PIN hashing, `itsdangerous` session tokens, CSRF/origin checks. | ✅ |
+| **Zero-Data Fallback** | Instant USSD dial string generator (`*188#`) & SMS gateway bridge (`30303`) plus encrypted SQLite offline queue. | ✅ |
+
+---
+
+## 3. How to Evaluate This Entry
+
+### Option A: Web & Mobile Interactive App
 ```bash
 python run_app.py
 ```
-Open **`http://127.0.0.1:8000`** in your browser.
-1. Inspect the simulated Android API 24 / iOS mobile device frame.
-2. Enter an Econet number (`0771234567`) ➔ Watch the operator badge auto-detect `ECONET`.
-3. Tap **⚡ Recharge Now** ➔ Inspect the success receipt, PIN, and updated stock float.
-4. Switch to **⚡ ZESA Tab** ➔ Enter meter `04123456789` ➔ Tap **Verify** ➔ See customer name (*Tendai Moyo*). Tap **Buy Token** ➔ See the 20-digit electricity token, kWh calculation, copy token, and WhatsApp share buttons.
-5. Tap **Online/Offline pill** at top right ➔ Perform a transaction ➔ Watch it encrypt with AES-256-GCM in the SQLite queue and show USSD/SMS fallback strings! Toggle back to Online ➔ Watch it auto-sync without duplicates!
-6. Switch to **🎨 Wallpapers Tab** ➔ Browse procedural African tech wallpapers ➔ Tap **Apply Theme** ➔ Watch the mobile device background transform!
+Open **`http://127.0.0.1:8000/app`** (React SPA) or **`http://127.0.0.1:8000`** (Classic Shell).
+See [TEST_ACCOUNTS.md](TEST_ACCOUNTS.md) for demo credentials, test phone numbers (Econet/NetOne/Telecel/TelOne), ZESA meter numbers, and demo vouchers.
 
-### Option B: Automated Test Suite (100% Pass)
+### Option B: Build Web, Mobile & Android APK
+- **Windows:** `build_all.bat`
+- **Linux/macOS:** `./build_all.sh`
+Outputs the Android APK to `binaries/<APP_IDENTIFIER>.apk`.
+
+### Option C: Automated Test Suite & Memory Benchmark
 ```bash
 python run_tests.py
-```
-
-### Option C: Hardware & Low-Spec Memory Benchmark
-```bash
 python benchmark_memory.py
 ```

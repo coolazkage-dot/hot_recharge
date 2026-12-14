@@ -1,12 +1,15 @@
 """
-Auth View — Login, Register, Logout routes for HOT Recharge.
-Full-stack HTML pages + JSON API endpoints.
+Auth View — Login, Register, Logout, Password Management routes for HOT Recharge.
+Hardened with rate limiting, server-side session revocation, strong validation,
+and Light/Dark theme support without FOUC.
 """
-import re
-from typing import Any, Dict
 
-from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+import re
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import config
 from app.services.auth_service import (
@@ -15,33 +18,87 @@ from app.services.auth_service import (
     get_current_user,
     hash_password,
     require_auth,
+    revoke_request_session,
     verify_password,
 )
+from app.services.rate_limiter import rate_limiter
 from app.services.storage_service import storage_service
 
 router = APIRouter()
 
-# ---------------------------------------------------------------------------
-# Shared HTML fragments
-# ---------------------------------------------------------------------------
+USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
+EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 
-_STATUS_BAR = """
-    <div class="status-bar">
-      <span>09:41</span>
-      <div class="status-bar-indicators">
-        <span>4G</span><span>📶</span><span>🔋 92%</span>
-      </div>
-    </div>
+
+class LoginPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+class RegisterPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    full_name: str = Field(..., min_length=2, max_length=100)
+    username: str = Field(..., min_length=3, max_length=32)
+    email: str = Field(..., min_length=5, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+    confirm_password: str = Field(..., min_length=6, max_length=128)
+
+
+class ChangePasswordPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str = Field(..., min_length=8, max_length=128)
+
+
+class PasswordResetRequestPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: str = Field(..., min_length=5, max_length=120)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _set_session_cookie(response: JSONResponse, token: str) -> None:
+    response.set_cookie(
+        key="hot_session",
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=config.SECURE_COOKIES,
+        max_age=SESSION_MAX_AGE,
+        path="/",
+    )
+
+
+def _validate_password_strength(pwd: str) -> Optional[str]:
+    if len(pwd) < 8:
+        return "Password must be at least 8 characters."
+    if not re.search(r"[A-Za-z]", pwd) or not re.search(r"\d", pwd):
+        return "Password must include at least one letter and one number."
+    return None
+
+
+_THEME_HEAD_SCRIPT = """
+  <script>
+    (function() {
+      try {
+        var saved = localStorage.getItem('hot_theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var theme = (saved === 'light' || saved === 'dark') ? saved : (prefersDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.style.colorScheme = theme;
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    })();
+  </script>
 """
-
-_HEADER = """
-    <header class="app-header" style="justify-content:center; flex-direction:column; gap:2px; padding:10px 20px;">
-      <div class="brand-badge">
-        <span class="brand-logo">HOT</span>
-        <span class="app-id-tag">{app_id}</span>
-      </div>
-    </header>
-""".format(app_id=config.APP_IDENTIFIER)
 
 _AUTH_STYLES = """
 <style>
@@ -54,10 +111,7 @@ _AUTH_STYLES = """
     overflow-y: auto;
     padding: 16px 20px 24px;
   }
-  .auth-brand {
-    text-align: center;
-    margin-bottom: 24px;
-  }
+  .auth-brand { text-align: center; margin-bottom: 20px; }
   .auth-hot-badge {
     display: inline-block;
     background: var(--primary);
@@ -69,39 +123,18 @@ _AUTH_STYLES = """
     border-radius: 10px;
     margin-bottom: 6px;
   }
-  .auth-recharge-text {
-    display: block;
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--text-main);
-    letter-spacing: 1px;
-  }
-  .auth-tagline {
-    display: block;
-    font-size: 11px;
-    color: var(--text-muted);
-    margin-top: 4px;
-  }
+  .auth-recharge-text { display: block; font-size: 15px; font-weight: 700; color: var(--text-main); letter-spacing: 1px; }
+  .auth-tagline { display: block; font-size: 11px; color: var(--text-muted); margin-top: 4px; }
   .auth-card {
     background: var(--card-bg);
     border: 1px solid var(--card-border);
     border-radius: 20px;
-    padding: 28px 22px;
+    padding: 24px 20px;
+    box-shadow: var(--card-shadow);
   }
-  .auth-title {
-    font-size: 20px;
-    font-weight: 800;
-    color: var(--text-main);
-    margin-bottom: 4px;
-  }
-  .auth-subtitle {
-    font-size: 12px;
-    color: var(--text-muted);
-    margin-bottom: 20px;
-  }
-  .auth-field {
-    margin-bottom: 14px;
-  }
+  .auth-title { font-size: 20px; font-weight: 800; color: var(--text-main); margin-bottom: 4px; }
+  .auth-subtitle { font-size: 12px; color: var(--text-muted); margin-bottom: 18px; }
+  .auth-field { margin-bottom: 14px; }
   .auth-field label {
     display: block;
     font-size: 11px;
@@ -111,12 +144,7 @@ _AUTH_STYLES = """
     letter-spacing: 0.5px;
     margin-bottom: 6px;
   }
-  .pwd-wrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-    width: 100%;
-  }
+  .pwd-wrap { position: relative; display: flex; align-items: center; width: 100%; }
   .pwd-toggle-btn {
     position: absolute;
     right: 12px;
@@ -126,7 +154,6 @@ _AUTH_STYLES = """
     cursor: pointer;
     font-size: 16px;
     padding: 4px;
-    outline: none;
   }
   .auth-btn {
     width: 100%;
@@ -143,69 +170,99 @@ _AUTH_STYLES = """
     transition: opacity 0.2s;
   }
   .auth-btn:disabled { opacity: 0.6; cursor: not-allowed; }
-  .auth-btn:active:not(:disabled) { opacity: 0.85; }
   .auth-error {
     display: none;
     background: rgba(255, 59, 48, 0.12);
     border: 1px solid var(--primary);
     border-radius: 10px;
-    color: #ff6b6b;
+    color: var(--danger);
     font-size: 12px;
     padding: 10px 14px;
     margin-bottom: 14px;
     line-height: 1.4;
   }
-  .auth-link-row {
-    text-align: center;
-    margin-top: 18px;
-    font-size: 12px;
-    color: var(--text-muted);
-  }
-  .auth-link {
-    color: var(--secondary);
-    font-weight: 700;
-    text-decoration: none;
-  }
+  .auth-link-row { text-align: center; margin-top: 16px; font-size: 12px; color: var(--text-muted); }
+  .auth-link { color: var(--secondary); font-weight: 700; text-decoration: none; }
   .auth-link:hover { text-decoration: underline; }
 </style>
 """
 
-# ---------------------------------------------------------------------------
-# Login page
-# ---------------------------------------------------------------------------
+_HEADER = """
+    <header class="app-header" style="padding:10px 18px;">
+      <div class="brand-badge">
+        <span class="brand-logo">HOT</span>
+        <span class="app-id-tag">{app_id}</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <a href="/app/login" class="theme-toggle-btn" style="text-decoration:none; font-size:11px; width:auto; padding:0 10px;" title="Switch to React App">SPA</a>
+        <button type="button" id="theme-toggle-btn" class="theme-toggle-btn" aria-label="Toggle color theme" title="Switch Light/Dark theme">🌙</button>
+      </div>
+    </header>
+""".format(app_id=config.APP_IDENTIFIER)
+
+_THEME_TOGGLE_JS = """
+    function syncThemeIcon() {
+      var btn = document.getElementById('theme-toggle-btn');
+      if (!btn) return;
+      var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+      btn.textContent = cur === 'dark' ? '☀️' : '🌙';
+      btn.setAttribute('aria-pressed', cur === 'light' ? 'true' : 'false');
+      btn.title = cur === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode';
+    }
+    (function() {
+      syncThemeIcon();
+      var btn = document.getElementById('theme-toggle-btn');
+      if (btn) {
+        btn.addEventListener('click', function() {
+          var cur = document.documentElement.getAttribute('data-theme') || 'dark';
+          var next = cur === 'dark' ? 'light' : 'dark';
+          document.documentElement.setAttribute('data-theme', next);
+          document.documentElement.style.colorScheme = next;
+          try { localStorage.setItem('hot_theme', next); } catch (e) {}
+          syncThemeIcon();
+        });
+      }
+    })();
+"""
 
 LOGIN_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>HOT Recharge — Login</title>
+  {theme_head}
   <link rel="stylesheet" href="/static/css/mobile.css">
   {auth_styles}
 </head>
 <body>
   <div class="device-container">
-    {status_bar}
+    <div class="status-bar">
+      <span>09:41</span>
+      <div class="status-bar-indicators">
+        <span>4G</span><span>📶</span><span>🔋 92%</span>
+      </div>
+    </div>
     {header}
     <main class="auth-viewport">
       <div class="auth-brand">
         <span class="auth-hot-badge">HOT</span>
         <span class="auth-recharge-text">Recharge</span>
-        <span class="auth-tagline">Zimbabwe's #1 Mobile Money Platform</span>
+        <span class="auth-tagline">Zimbabwe's Fintech &amp; Utility Recharge Suite</span>
       </div>
       <div class="auth-card">
         <div class="auth-title">Welcome Back</div>
         <div class="auth-subtitle">Sign in to your HOT Recharge account</div>
-        <div class="auth-error" id="auth-error"></div>
+        <div class="auth-error" id="auth-error" role="alert"></div>
         <div class="auth-field">
-          <label>Username</label>
+          <label for="f-username">Username</label>
           <input type="text" id="f-username" class="text-input" placeholder="Enter your username" autocomplete="username">
         </div>
         <div class="auth-field">
-          <label>Password</label>
+          <label for="f-password">Password</label>
           <div class="pwd-wrap">
             <input type="password" id="f-password" class="text-input" placeholder="Enter your password" autocomplete="current-password">
-            <button type="button" class="pwd-toggle-btn" onclick="togglePwd('f-password', this)" title="Toggle password visibility">👁️</button>
+            <button type="button" class="pwd-toggle-btn" onclick="togglePwd('f-password', this)" aria-label="Toggle password visibility">👁️</button>
           </div>
         </div>
         <button class="auth-btn" id="login-btn" onclick="doLogin()">🔑 Sign In</button>
@@ -217,6 +274,7 @@ LOGIN_HTML = """<!DOCTYPE html>
   </div>
 
   <script>
+    {theme_toggle_js}
     function togglePwd(id, btn) {{
       const el = document.getElementById(id);
       if (!el) return;
@@ -252,7 +310,7 @@ LOGIN_HTML = """<!DOCTYPE html>
           body: JSON.stringify({{ username, password }})
         }});
         const data = await res.json();
-        if (data.success) {{
+        if (res.ok && data.success) {{
           window.location.href = data.redirect || '/';
         }} else {{
           showError(data.detail || 'Login failed. Please try again.');
@@ -271,66 +329,72 @@ LOGIN_HTML = """<!DOCTYPE html>
       div.style.display = 'block';
     }}
 
-    // Allow Enter key
     document.addEventListener('keydown', (e) => {{
       if (e.key === 'Enter') doLogin();
     }});
   </script>
 </body>
 </html>
-""".format(auth_styles=_AUTH_STYLES, status_bar=_STATUS_BAR, header=_HEADER)
-
-# ---------------------------------------------------------------------------
-# Register page
-# ---------------------------------------------------------------------------
+""".format(
+    theme_head=_THEME_HEAD_SCRIPT,
+    auth_styles=_AUTH_STYLES,
+    header=_HEADER,
+    theme_toggle_js=_THEME_TOGGLE_JS,
+)
 
 REGISTER_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>HOT Recharge — Create Account</title>
+  {theme_head}
   <link rel="stylesheet" href="/static/css/mobile.css">
   {auth_styles}
 </head>
 <body>
   <div class="device-container">
-    {status_bar}
+    <div class="status-bar">
+      <span>09:41</span>
+      <div class="status-bar-indicators">
+        <span>4G</span><span>📶</span><span>🔋 92%</span>
+      </div>
+    </div>
     {header}
     <main class="auth-viewport">
       <div class="auth-brand">
         <span class="auth-hot-badge">HOT</span>
         <span class="auth-recharge-text">Recharge</span>
-        <span class="auth-tagline">Zimbabwe's #1 Mobile Money Platform</span>
+        <span class="auth-tagline">Zimbabwe's Fintech &amp; Utility Recharge Suite</span>
       </div>
       <div class="auth-card">
         <div class="auth-title">Create Account</div>
-        <div class="auth-subtitle">Join HOT Recharge today — it's free</div>
-        <div class="auth-error" id="auth-error"></div>
+        <div class="auth-subtitle">Join HOT Recharge today — demo wallet pre-loaded</div>
+        <div class="auth-error" id="auth-error" role="alert"></div>
         <div class="auth-field">
-          <label>Full Name</label>
+          <label for="f-fullname">Full Name</label>
           <input type="text" id="f-fullname" class="text-input" placeholder="e.g. Tendai Moyo" autocomplete="name">
         </div>
         <div class="auth-field">
-          <label>Username</label>
-          <input type="text" id="f-username" class="text-input" placeholder="Choose a username" autocomplete="username">
+          <label for="f-username">Username</label>
+          <input type="text" id="f-username" class="text-input" placeholder="3-32 letters, numbers, _ . -" autocomplete="username">
         </div>
         <div class="auth-field">
-          <label>Email Address</label>
+          <label for="f-email">Email Address</label>
           <input type="email" id="f-email" class="text-input" placeholder="your@email.com" autocomplete="email">
         </div>
         <div class="auth-field">
-          <label>Password</label>
+          <label for="f-password">Password</label>
           <div class="pwd-wrap">
-            <input type="password" id="f-password" class="text-input" placeholder="Choose a strong password" autocomplete="new-password">
-            <button type="button" class="pwd-toggle-btn" onclick="togglePwd('f-password', this)" title="Toggle password visibility">👁️</button>
+            <input type="password" id="f-password" class="text-input" placeholder="Min. 8 chars with letter &amp; number" autocomplete="new-password">
+            <button type="button" class="pwd-toggle-btn" onclick="togglePwd('f-password', this)" aria-label="Toggle password visibility">👁️</button>
           </div>
         </div>
         <div class="auth-field">
-          <label>Confirm Password</label>
+          <label for="f-confirm">Confirm Password</label>
           <div class="pwd-wrap">
             <input type="password" id="f-confirm" class="text-input" placeholder="Repeat your password" autocomplete="new-password">
-            <button type="button" class="pwd-toggle-btn" onclick="togglePwd('f-confirm', this)" title="Toggle password visibility">👁️</button>
+            <button type="button" class="pwd-toggle-btn" onclick="togglePwd('f-confirm', this)" aria-label="Toggle password visibility">👁️</button>
           </div>
         </div>
         <button class="auth-btn" id="register-btn" onclick="doRegister()">🚀 Create Account</button>
@@ -342,6 +406,7 @@ REGISTER_HTML = """<!DOCTYPE html>
   </div>
 
   <script>
+    {theme_toggle_js}
     function togglePwd(id, btn) {{
       const el = document.getElementById(id);
       if (!el) return;
@@ -380,8 +445,8 @@ REGISTER_HTML = """<!DOCTYPE html>
         showError('Passwords do not match.');
         return;
       }}
-      if (password.length < 6) {{
-        showError('Password must be at least 6 characters.');
+      if (password.length < 8) {{
+        showError('Password must be at least 8 characters and include a letter and number.');
         return;
       }}
       if (username.length < 3) {{
@@ -399,7 +464,7 @@ REGISTER_HTML = """<!DOCTYPE html>
           body: JSON.stringify({{ full_name, username, email, password, confirm_password }})
         }});
         const data = await res.json();
-        if (data.success) {{
+        if (res.ok && data.success) {{
           window.location.href = data.redirect || '/';
         }} else {{
           showError(data.detail || 'Registration failed. Please try again.');
@@ -425,18 +490,17 @@ REGISTER_HTML = """<!DOCTYPE html>
   </script>
 </body>
 </html>
-""".format(auth_styles=_AUTH_STYLES, status_bar=_STATUS_BAR, header=_HEADER)
+""".format(
+    theme_head=_THEME_HEAD_SCRIPT,
+    auth_styles=_AUTH_STYLES,
+    header=_HEADER,
+    theme_toggle_js=_THEME_TOGGLE_JS,
+)
 
-
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
 
 @router.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
-    # If already logged in, redirect to main app
     if get_current_user(request):
-        from fastapi.responses import RedirectResponse
         return RedirectResponse(url="/", status_code=302)
     return HTMLResponse(content=LOGIN_HTML)
 
@@ -444,55 +508,73 @@ def login_page(request: Request):
 @router.get("/register", response_class=HTMLResponse)
 def register_page(request: Request):
     if get_current_user(request):
-        from fastapi.responses import RedirectResponse
         return RedirectResponse(url="/", status_code=302)
     return HTMLResponse(content=REGISTER_HTML)
 
 
 @router.post("/api/auth/login")
-def api_login(payload: Dict[str, Any], request: Request):
-    username = (payload.get("username") or "").strip()
-    password = payload.get("password") or ""
+def api_login(payload: LoginPayload, request: Request):
+    ip = _client_ip(request)
+    username = payload.username.strip()
+    password = payload.password
 
-    if not username or not password:
-        return JSONResponse({"detail": "Username and password are required."}, status_code=400)
+    allowed, retry_after = rate_limiter.check_and_record(f"login:{ip}:{username.lower()}", 10, 60)
+    if not allowed:
+        storage_service.log_audit("LOGIN_RATE_LIMITED", severity="WARNING", details={"username": username}, ip_address=ip)
+        return JSONResponse(
+            {"detail": f"Too many login attempts. Please wait {retry_after}s."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
 
     user = storage_service.get_user_by_username(username)
-    if user is None or not verify_password(password, user["password_hash"]):
+    if user is None or not user.get("is_active", 1) or not verify_password(password, user["password_hash"]):
+        storage_service.log_audit("LOGIN_FAILED", severity="WARNING", details={"username": username}, ip_address=ip)
         return JSONResponse({"detail": "Invalid username or password."}, status_code=401)
 
-    token = create_session_token(user["id"])
+    # Session fixation protection: revoke any existing session before issuing a fresh one
+    revoke_request_session(request)
+    ua = request.headers.get("user-agent", "")
+    token = create_session_token(user["id"], user_agent=ua)
+    storage_service.log_audit("LOGIN_SUCCESS", severity="INFO", user_id=user["id"], ip_address=ip)
+
     response = JSONResponse({"success": True, "redirect": "/"})
-    response.set_cookie(
-        key="hot_session",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        max_age=SESSION_MAX_AGE,
-    )
+    _set_session_cookie(response, token)
     return response
 
 
 @router.post("/api/auth/register")
-def api_register(payload: Dict[str, Any], request: Request):
-    full_name = (payload.get("full_name") or "").strip()
-    username = (payload.get("username") or "").strip()
-    email = (payload.get("email") or "").strip()
-    password = payload.get("password") or ""
-    confirm_password = payload.get("confirm_password") or ""
+def api_register(payload: RegisterPayload, request: Request):
+    ip = _client_ip(request)
+    allowed, retry_after = rate_limiter.check_and_record(f"register:{ip}", 10, 60)
+    if not allowed:
+        return JSONResponse(
+            {"detail": f"Too many registration attempts. Please wait {retry_after}s."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
 
-    # Server-side validation
+    full_name = payload.full_name.strip()
+    username = payload.username.strip()
+    email = payload.email.strip().lower()
+    password = payload.password
+    confirm_password = payload.confirm_password
+
     if not all([full_name, username, email, password, confirm_password]):
         return JSONResponse({"detail": "All fields are required."}, status_code=400)
 
-    if len(username) < 3:
-        return JSONResponse({"detail": "Username must be at least 3 characters."}, status_code=400)
+    if not USERNAME_RE.match(username):
+        return JSONResponse(
+            {"detail": "Username must be 3-32 characters (letters, numbers, _, ., -)."},
+            status_code=400,
+        )
 
-    if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+    if not EMAIL_RE.match(email):
         return JSONResponse({"detail": "Invalid email address."}, status_code=400)
 
-    if len(password) < 6:
-        return JSONResponse({"detail": "Password must be at least 6 characters."}, status_code=400)
+    pwd_err = _validate_password_strength(password)
+    if pwd_err:
+        return JSONResponse({"detail": pwd_err}, status_code=400)
 
     if password != confirm_password:
         return JSONResponse({"detail": "Passwords do not match."}, status_code=400)
@@ -506,22 +588,24 @@ def api_register(payload: Dict[str, Any], request: Request):
     hashed = hash_password(password)
     user_id = storage_service.create_user(full_name, username, email, hashed)
 
-    token = create_session_token(user_id)
+    revoke_request_session(request)
+    ua = request.headers.get("user-agent", "")
+    token = create_session_token(user_id, user_agent=ua)
+    storage_service.log_audit("USER_REGISTERED", severity="INFO", user_id=user_id, ip_address=ip)
+
     response = JSONResponse({"success": True, "redirect": "/"})
-    response.set_cookie(
-        key="hot_session",
-        value=token,
-        httponly=True,
-        samesite="lax",
-        max_age=SESSION_MAX_AGE,
-    )
+    _set_session_cookie(response, token)
     return response
 
 
 @router.post("/api/auth/logout")
-def api_logout():
+def api_logout(request: Request):
+    user = get_current_user(request)
+    revoke_request_session(request)
+    if user:
+        storage_service.log_audit("LOGOUT", severity="INFO", user_id=user["id"], ip_address=_client_ip(request))
     response = JSONResponse({"success": True})
-    response.delete_cookie("hot_session")
+    response.delete_cookie("hot_session", path="/")
     return response
 
 
@@ -533,42 +617,59 @@ def api_me(request: Request):
         "full_name": user["full_name"],
         "username": user["username"],
         "email": user["email"],
+        "role": user.get("role", "USER"),
         "created_at": user["created_at"],
     }
 
 
 @router.post("/api/auth/change-password")
-def change_password(payload: Dict[str, Any], request: Request):
-    user = require_auth(request)
-    current_pwd = payload.get("current_password") or ""
-    new_pwd = payload.get("new_password") or ""
-    confirm_pwd = payload.get("confirm_password") or ""
+def change_password(payload: ChangePasswordPayload, request: Request, user: dict = Depends(require_auth)):
+    ip = _client_ip(request)
+    allowed, retry_after = rate_limiter.check_and_record(f"chgpwd:{user['id']}", 5, 60)
+    if not allowed:
+        return JSONResponse(
+            {"detail": f"Too many password change attempts. Wait {retry_after}s."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
 
-    if not current_pwd or not new_pwd:
-        return JSONResponse({"detail": "Current password and new password are required."}, status_code=400)
+    current_pwd = payload.current_password
+    new_pwd = payload.new_password
+    confirm_pwd = payload.confirm_password
+
     if new_pwd != confirm_pwd:
         return JSONResponse({"detail": "New passwords do not match."}, status_code=400)
-    if len(new_pwd) < 6:
-        return JSONResponse({"detail": "New password must be at least 6 characters."}, status_code=400)
 
-    # Verify existing password
+    pwd_err = _validate_password_strength(new_pwd)
+    if pwd_err:
+        return JSONResponse({"detail": pwd_err}, status_code=400)
+
     db_user = storage_service.get_user_by_id(user["id"])
     if not db_user or not verify_password(current_pwd, db_user["password_hash"]):
+        storage_service.log_audit("PASSWORD_CHANGE_FAILED", severity="WARNING", user_id=user["id"], ip_address=ip)
         return JSONResponse({"detail": "Incorrect current password."}, status_code=400)
 
-    # Update password
     new_hash = hash_password(new_pwd)
     storage_service.update_user_password(user["id"], new_hash)
-    return {"success": True, "message": "Password changed successfully."}
+    # Revoke all existing sessions and rotate current session cookie
+    storage_service.revoke_all_user_sessions(user["id"])
+    new_token = create_session_token(user["id"], user_agent=request.headers.get("user-agent", ""))
+    storage_service.log_audit("PASSWORD_CHANGED", severity="INFO", user_id=user["id"], ip_address=ip)
+
+    response = JSONResponse({"success": True, "message": "Password changed successfully."})
+    _set_session_cookie(response, new_token)
+    return response
 
 
 @router.post("/api/auth/request-reset")
-def request_password_reset(payload: Dict[str, Any]):
-    email = (payload.get("email") or "").strip()
-    # Always return success to prevent email enumeration attacks
+def request_password_reset(payload: PasswordResetRequestPayload, request: Request):
+    ip = _client_ip(request)
+    rate_limiter.check_and_record(f"reset:{ip}", 5, 60)
+    # Non-enumerating generic response; email delivery requires external SMTP integration
     return {
         "success": True,
-        "message": f"If an account is associated with {email}, instructions to reset your password have been sent."
+        "simulated": True,
+        "message": "If an account is associated with that email address, password reset instructions would be dispatched via configured email service.",
     }
 
 
@@ -582,8 +683,11 @@ def get_user_profile(request: Request):
         "full_name": user["full_name"],
         "username": user["username"],
         "email": user["email"],
+        "role": user.get("role", "USER"),
+        "biometric_enabled": bool(user.get("biometric_enabled", 1)),
         "created_at": user["created_at"],
         "usd_balance": wallet["usd_balance"],
         "zwg_balance": wallet["zwg_balance"],
-        "has_pin": has_pin
+        "has_pin": has_pin,
+        "simulated_mode": config.SIMULATED_PROVIDER_MODE,
     }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import Login from './pages/Login';
 import Register from './pages/Register';
@@ -10,12 +10,13 @@ import VirtualCards from './pages/VirtualCards';
 import Security from './pages/Security';
 import BlockchainExplorer from './pages/BlockchainExplorer';
 import History from './pages/History';
+import Wallpapers from './pages/Wallpapers';
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
   if (loading) {
     return (
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: '#fff' }}>
+      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', color: 'var(--text-main)' }}>
         Loading HOT Recharge...
       </div>
     );
@@ -35,13 +36,22 @@ function PublicRoute({ children }) {
   return children;
 }
 
+const isStandaloneMobile =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'capacitor:' ||
+    window.location.protocol === 'file:' ||
+    import.meta.env.MODE === 'mobile');
+
 export default function App() {
+  const Router = isStandaloneMobile ? HashRouter : BrowserRouter;
+  const routerProps = isStandaloneMobile ? {} : { basename: '/app' };
+
   return (
-    <BrowserRouter>
+    <Router {...routerProps}>
       <Routes>
         <Route path="/login" element={<PublicRoute><Login /></PublicRoute>} />
         <Route path="/register" element={<PublicRoute><Register /></PublicRoute>} />
-        
+
         <Route path="/" element={<ProtectedRoute><Recharge /></ProtectedRoute>} />
         <Route path="/zesa" element={<ProtectedRoute><ZesaPage /></ProtectedRoute>} />
         <Route path="/wallet" element={<ProtectedRoute><Wallet /></ProtectedRoute>} />
@@ -49,9 +59,10 @@ export default function App() {
         <Route path="/security" element={<ProtectedRoute><Security /></ProtectedRoute>} />
         <Route path="/chain" element={<ProtectedRoute><BlockchainExplorer /></ProtectedRoute>} />
         <Route path="/history" element={<ProtectedRoute><History /></ProtectedRoute>} />
+        <Route path="/wallpapers" element={<ProtectedRoute><Wallpapers /></ProtectedRoute>} />
 
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </BrowserRouter>
+    </Router>
   );
 }

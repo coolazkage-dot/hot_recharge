@@ -1,6 +1,6 @@
 """
-Mock HOT Recharge v3 API Server
-Fully conforms to HOT Recharge v3 API specifications:
+Mock HOT Recharge v3 API Server (Demonstration / Simulation Provider)
+Conforms to HOT Recharge v3 API contracts for offline/local evaluation:
 - /auth/register
 - /auth/login
 - /stock/balance
@@ -9,36 +9,43 @@ Fully conforms to HOT Recharge v3 API specifications:
 - /zesa/lookup
 - /zesa/purchase
 - /transactions/check/{idempotency_key}
+
+NOTE: This server simulates MNO & ZETDC responses for demonstration and testing.
+It does NOT execute real monetary transfers or live telecom/utility carrier calls.
 """
 
-import uuid
-import random
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional
-from fastapi import FastAPI, HTTPException, Header, status
-from pydantic import BaseModel
+import secrets
+import threading
+from typing import Any, Dict
+import uuid
 
-from app.models.user import UserRegistration, UserLogin
-from app.models.recharge import RechargeRequest, CarrierNetwork
+from fastapi import APIRouter, FastAPI, Header, HTTPException
+
+from app.models.recharge import RechargeRequest
+from app.models.user import UserLogin, UserRegistration
 from app.models.zesa import ZesaPurchaseRequest, format_20_digit_token
 
-mock_app = FastAPI(title="HOT Recharge v3 Mock API", version="3.0.0")
+mock_app = FastAPI(title="HOT Recharge v3 Simulated Provider API", version="3.0.0")
+router = APIRouter()
 
-# In-memory mock database for API simulation
+_STATE_LOCK = threading.Lock()
+
+# In-memory simulated provider state
 MOCK_USERS: Dict[str, Dict[str, Any]] = {
     "HOT-123456789": {
         "password": "Password123!",
         "full_name": "CSZ Hackathon Finalist",
         "email": "finalist@csz.org.zw",
         "phone_number": "0771234567",
-        "account_id": "HOT-123456789"
+        "account_id": "HOT-123456789",
     }
 }
 
 MOCK_BALANCES: Dict[str, Dict[str, float]] = {
     "HOT-123456789": {
-        "USD": 5.00,  # Matches the $5 USD testing credit mentioned in the hackathon flyer!
-        "ZWG": 50.00  # Matches the 50 ZWG testing credit mentioned in the flyer!
+        "USD": 5.00,
+        "ZWG": 50.00,
     }
 }
 
@@ -49,198 +56,236 @@ MOCK_METERS: Dict[str, Dict[str, Any]] = {
         "customer_name": "Tendai Moyo",
         "address": "Stand 4092, Highfield, Harare",
         "debt_amount": 0.00,
-        "meter_status": "ACTIVE"
+        "meter_status": "ACTIVE",
     },
     "37198765432": {
         "customer_name": "Farai Chitepo",
         "address": "12 Samora Machel Ave, Harare",
         "debt_amount": 2.50,
-        "meter_status": "ACTIVE"
+        "meter_status": "ACTIVE",
     },
     "04223344556": {
         "customer_name": "Chipo Ndlovu",
         "address": "Plot 15, Helensvale, Borrowdale",
         "debt_amount": 0.00,
-        "meter_status": "ACTIVE"
-    }
+        "meter_status": "ACTIVE",
+    },
 }
 
-@mock_app.post("/api/v3/auth/register")
+
+def _get_or_init_account_balance(account_id: str) -> Dict[str, float]:
+    if account_id not in MOCK_BALANCES:
+        # Per-user simulated provider accounts are backed by user_wallets on the app side
+        default_usd = 5.00 if account_id == "HOT-123456789" else 100000.00
+        default_zwg = 50.00 if account_id == "HOT-123456789" else 1000000.00
+        MOCK_BALANCES[account_id] = {"USD": default_usd, "ZWG": default_zwg}
+    return MOCK_BALANCES[account_id]
+
+
+@router.post("/auth/register")
 def register(user: UserRegistration):
-    if user.account_id in MOCK_USERS:
-        raise HTTPException(status_code=400, detail="Account ID already registered")
-    MOCK_USERS[user.account_id] = user.model_dump()
-    MOCK_BALANCES[user.account_id] = {"USD": 5.00, "ZWG": 50.00}
-    return {
-        "success": True,
-        "account_id": user.account_id,
-        "token": f"jwt_mock_{uuid.uuid4().hex}",
-        "message": "User registered successfully"
-    }
+    with _STATE_LOCK:
+        if user.account_id in MOCK_USERS:
+            raise HTTPException(status_code=400, detail="Account ID already registered")
+        safe_dump = user.model_dump()
+        MOCK_USERS[user.account_id] = safe_dump
+        MOCK_BALANCES[user.account_id] = {"USD": 5.00, "ZWG": 50.00}
+        return {
+            "success": True,
+            "simulated": True,
+            "account_id": user.account_id,
+            "token": f"sim_tok_{uuid.uuid4().hex}",
+            "message": "Simulated provider account registered",
+        }
 
-@mock_app.post("/api/v3/auth/login")
+
+@router.post("/auth/login")
 def login(creds: UserLogin):
-    user = MOCK_USERS.get(creds.account_id)
-    if not user or user["password"] != creds.password:
-        raise HTTPException(status_code=401, detail="Invalid Account ID or Password")
-    return {
-        "success": True,
-        "account_id": creds.account_id,
-        "token": f"jwt_mock_{uuid.uuid4().hex}",
-        "full_name": user["full_name"],
-        "message": "Authenticated successfully"
-    }
+    with _STATE_LOCK:
+        user = MOCK_USERS.get(creds.account_id)
+        if not user or user["password"] != creds.password:
+            raise HTTPException(status_code=401, detail="Invalid Account ID or Password")
+        return {
+            "success": True,
+            "simulated": True,
+            "account_id": creds.account_id,
+            "token": f"sim_tok_{uuid.uuid4().hex}",
+            "full_name": user["full_name"],
+            "message": "Authenticated with simulated provider",
+        }
 
-@mock_app.get("/api/v3/stock/balance")
+
+@router.get("/stock/balance")
 def get_balance(x_account_id: str = Header("HOT-123456789")):
-    balances = MOCK_BALANCES.get(x_account_id, {"USD": 5.00, "ZWG": 50.00})
-    return {
-        "success": True,
-        "account_id": x_account_id,
-        "usd_balance": balances["USD"],
-        "zwg_balance": balances["ZWG"],
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
+    with _STATE_LOCK:
+        balances = _get_or_init_account_balance(x_account_id)
+        return {
+            "success": True,
+            "simulated": True,
+            "account_id": x_account_id,
+            "usd_balance": balances["USD"],
+            "zwg_balance": balances["ZWG"],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
-@mock_app.post("/api/v3/recharge/airtime")
+
+@router.post("/recharge/airtime")
 def recharge_airtime(req: RechargeRequest):
-    # Idempotency check to avoid double charges
-    if req.idempotency_key and req.idempotency_key in MOCK_TRANSACTIONS:
-        return MOCK_TRANSACTIONS[req.idempotency_key]
+    with _STATE_LOCK:
+        if req.idempotency_key and req.idempotency_key in MOCK_TRANSACTIONS:
+            return MOCK_TRANSACTIONS[req.idempotency_key]
 
-    balances = MOCK_BALANCES.setdefault(req.account_id, {"USD": 5.00, "ZWG": 50.00})
-    curr = req.currency.upper()
-    if balances.get(curr, 0.0) < req.amount:
-        raise HTTPException(status_code=400, detail=f"Insufficient {curr} float balance. Available: {balances.get(curr, 0.0)}")
+        balances = _get_or_init_account_balance(req.account_id)
+        curr = req.currency.upper()
+        if balances.get(curr, 0.0) < req.amount:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient {curr} float balance. Available: {balances.get(curr, 0.0):.2f}",
+            )
 
-    balances[curr] = round(balances[curr] - req.amount, 2)
-    ref = f"HOT-AIR-{uuid.uuid4().hex[:8].upper()}"
-    pin = f"{random.randint(1000, 9999)}-{random.randint(1000, 9999)}-{random.randint(1000, 9999)}"
+        balances[curr] = round(balances[curr] - req.amount, 2)
+        ref = f"HOT-AIR-{uuid.uuid4().hex[:8].upper()}"
+        pin = "-".join(f"{1000 + secrets.randbelow(9000)}" for _ in range(3))
 
-    response_data = {
-        "success": True,
-        "reference": ref,
-        "network": req.network.value,
-        "recipient": req.phone_number,
-        "amount": req.amount,
-        "currency": curr,
-        "new_balance": balances[curr],
-        "discount_applied": round(req.amount * 0.03, 2),  # 3% discount
-        "pin": pin,
-        "message": f"Successfully recharged {curr} {req.amount:.2f} for {req.phone_number}",
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
+        response_data = {
+            "success": True,
+            "simulated": True,
+            "reference": ref,
+            "network": req.network.value,
+            "recipient": req.phone_number,
+            "amount": req.amount,
+            "currency": curr,
+            "new_balance": balances[curr],
+            "discount_applied": round(req.amount * 0.03, 2),
+            "pin": pin,
+            "message": f"[DEMO] Recharged {curr} {req.amount:.2f} for {req.phone_number}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
-    if req.idempotency_key:
-        MOCK_TRANSACTIONS[req.idempotency_key] = response_data
+        if req.idempotency_key:
+            MOCK_TRANSACTIONS[req.idempotency_key] = response_data
 
-    return response_data
+        return response_data
 
-@mock_app.post("/api/v3/recharge/bundle")
+
+@router.post("/recharge/bundle")
 def recharge_bundle(req: RechargeRequest):
-    if req.idempotency_key and req.idempotency_key in MOCK_TRANSACTIONS:
-        return MOCK_TRANSACTIONS[req.idempotency_key]
+    with _STATE_LOCK:
+        if req.idempotency_key and req.idempotency_key in MOCK_TRANSACTIONS:
+            return MOCK_TRANSACTIONS[req.idempotency_key]
 
-    balances = MOCK_BALANCES.setdefault(req.account_id, {"USD": 5.00, "ZWG": 50.00})
-    curr = req.currency.upper()
-    if balances.get(curr, 0.0) < req.amount:
-        raise HTTPException(status_code=400, detail=f"Insufficient {curr} balance")
+        balances = _get_or_init_account_balance(req.account_id)
+        curr = req.currency.upper()
+        if balances.get(curr, 0.0) < req.amount:
+            raise HTTPException(status_code=400, detail=f"Insufficient {curr} balance")
 
-    balances[curr] = round(balances[curr] - req.amount, 2)
-    ref = f"HOT-BND-{uuid.uuid4().hex[:8].upper()}"
+        balances[curr] = round(balances[curr] - req.amount, 2)
+        ref = f"HOT-BND-{uuid.uuid4().hex[:8].upper()}"
 
-    response_data = {
-        "success": True,
-        "reference": ref,
-        "network": req.network.value,
-        "recipient": req.phone_number,
-        "amount": req.amount,
-        "currency": curr,
-        "bundle_id": req.bundle_id,
-        "new_balance": balances[curr],
-        "message": f"Bundle activation successful for {req.phone_number}",
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
+        response_data = {
+            "success": True,
+            "simulated": True,
+            "reference": ref,
+            "network": req.network.value,
+            "recipient": req.phone_number,
+            "amount": req.amount,
+            "currency": curr,
+            "bundle_id": req.bundle_id,
+            "new_balance": balances[curr],
+            "message": f"[DEMO] Bundle activation successful for {req.phone_number}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
 
-    if req.idempotency_key:
-        MOCK_TRANSACTIONS[req.idempotency_key] = response_data
+        if req.idempotency_key:
+            MOCK_TRANSACTIONS[req.idempotency_key] = response_data
 
-    return response_data
+        return response_data
 
-@mock_app.get("/api/v3/zesa/lookup/{meter_number}")
+
+@router.get("/zesa/lookup/{meter_number}")
 def zesa_lookup(meter_number: str):
     if meter_number in MOCK_METERS:
         data = MOCK_METERS[meter_number]
         return {
             "success": True,
+            "simulated": True,
             "meter_number": meter_number,
             "customer_name": data["customer_name"],
             "address": data["address"],
             "debt_amount": data["debt_amount"],
-            "meter_status": data["meter_status"]
+            "meter_status": data["meter_status"],
         }
-    # Dynamic generation for unknown 11-digit meters for judging flexibility
     if len(meter_number) == 11 and meter_number.isdigit():
         return {
             "success": True,
+            "simulated": True,
             "meter_number": meter_number,
             "customer_name": f"Valued Customer ({meter_number[-4:]})",
             "address": "Residential Meter, Zimbabwe",
             "debt_amount": 0.00,
-            "meter_status": "ACTIVE"
+            "meter_status": "ACTIVE",
         }
     raise HTTPException(status_code=404, detail="Invalid 11-digit ZESA Meter Number")
 
-@mock_app.post("/api/v3/zesa/purchase")
+
+@router.post("/zesa/purchase")
 def zesa_purchase(req: ZesaPurchaseRequest):
-    if req.idempotency_key and req.idempotency_key in MOCK_TRANSACTIONS:
-        return MOCK_TRANSACTIONS[req.idempotency_key]
+    with _STATE_LOCK:
+        if req.idempotency_key and req.idempotency_key in MOCK_TRANSACTIONS:
+            return MOCK_TRANSACTIONS[req.idempotency_key]
 
-    balances = MOCK_BALANCES.setdefault(req.account_id, {"USD": 5.00, "ZWG": 50.00})
-    curr = req.currency.upper()
-    if balances.get(curr, 0.0) < req.amount:
-        raise HTTPException(status_code=400, detail=f"Insufficient {curr} float balance")
+        balances = _get_or_init_account_balance(req.account_id)
+        curr = req.currency.upper()
+        if balances.get(curr, 0.0) < req.amount:
+            raise HTTPException(status_code=400, detail=f"Insufficient {curr} float balance")
 
-    balances[curr] = round(balances[curr] - req.amount, 2)
-    ref = f"HOT-ZESA-{uuid.uuid4().hex[:8].upper()}"
+        balances[curr] = round(balances[curr] - req.amount, 2)
+        ref = f"HOT-ZESA-{uuid.uuid4().hex[:8].upper()}"
 
-    # Calculate kWh units (e.g. ~$0.15/kWh in USD)
-    kwh = round((req.amount / 0.15), 1) if curr == "USD" else round((req.amount / 3.0), 1)
-    
-    # Generate authentic 20-digit ZESA electricity token
-    raw_20_digits = "".join([str(random.randint(0, 9)) for _ in range(20)])
-    formatted_token = format_20_digit_token(raw_20_digits)
+        kwh = round((req.amount / 0.15), 1) if curr == "USD" else round((req.amount / 3.0), 1)
+        raw_20_digits = "".join(str(secrets.randbelow(10)) for _ in range(20))
+        formatted_token = format_20_digit_token(raw_20_digits)
 
-    response_data = {
-        "success": True,
-        "reference": ref,
-        "meter_number": req.meter_number,
-        "customer_name": req.customer_name or f"Customer {req.meter_number[-4:]}",
-        "token": formatted_token,
-        "kwh_units": kwh,
-        "amount_paid": req.amount,
-        "currency": curr,
-        "debt_deducted": 0.00,
-        "rea_levy": round(req.amount * 0.06, 2),
-        "vat": 0.00,
-        "message": f"ZESA Token generated successfully for Meter {req.meter_number}",
-        "timestamp": datetime.now(timezone.utc).isoformat()
-    }
-
-    if req.idempotency_key:
-        MOCK_TRANSACTIONS[req.idempotency_key] = response_data
-
-    return response_data
-
-@mock_app.get("/api/v3/transactions/check/{idempotency_key}")
-def check_transaction_status(idempotency_key: str):
-    if idempotency_key in MOCK_TRANSACTIONS:
-        return {
-            "exists": True,
-            "status": "SUCCESS",
-            "data": MOCK_TRANSACTIONS[idempotency_key]
+        response_data = {
+            "success": True,
+            "simulated": True,
+            "reference": ref,
+            "meter_number": req.meter_number,
+            "customer_name": req.customer_name or f"Customer {req.meter_number[-4:]}",
+            "token": formatted_token,
+            "kwh_units": kwh,
+            "amount_paid": req.amount,
+            "currency": curr,
+            "debt_deducted": 0.00,
+            "rea_levy": round(req.amount * 0.06, 2),
+            "vat": 0.00,
+            "message": f"[DEMO] ZESA Token generated for Meter {req.meter_number}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-    return {
-        "exists": False,
-        "status": "NOT_FOUND"
-    }
+
+        if req.idempotency_key:
+            MOCK_TRANSACTIONS[req.idempotency_key] = response_data
+
+        return response_data
+
+
+@router.get("/transactions/check/{idempotency_key}")
+def check_transaction_status(idempotency_key: str):
+    with _STATE_LOCK:
+        if idempotency_key in MOCK_TRANSACTIONS:
+            return {
+                "exists": True,
+                "status": "SUCCESS",
+                "simulated": True,
+                "data": MOCK_TRANSACTIONS[idempotency_key],
+            }
+        return {
+            "exists": False,
+            "status": "NOT_FOUND",
+        }
+
+
+# Routes are exposed both relative (for mounting at /api/v3 in the host app, giving the
+# documented /api/v3/... paths) and prefixed (direct use of mock_app, e.g. in tests/client).
+mock_app.include_router(router)
+mock_app.include_router(router, prefix="/api/v3")

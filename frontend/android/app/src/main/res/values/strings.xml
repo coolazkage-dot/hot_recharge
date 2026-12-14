@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">HOT Recharge</string>
+    <string name="title_activity_main">HOT Recharge</string>
+    <string name="package_name">zw.co.hotrecharge.app</string>
+    <string name="custom_url_scheme">zw.co.hotrecharge.app</string>
+</resources>

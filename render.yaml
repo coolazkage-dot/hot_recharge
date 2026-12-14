@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: hot-recharge-mobile
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: HOT_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: SECURE_COOKIES
+        value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: EXPOSE_API_DOCS
+        value: "false"
+      - key: HOT_SIMULATED_MODE
+        value: "true"
+      - key: APP_IDENTIFIER
+        value: HOT-123456789-1.0
+      - key: SECRET_KEY
+        generateValue: true
+      - key: STORAGE_ENCRYPTION_KEY
+        generateValue: true
+      - key: HOT_API_KEY
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://hot-recharge-mobile.onrender.com,https://localhost,capacitor://localhost,http://localhost,ionic://localhost
+      - key: DATABASE_PATH
+        value: /app/data/hot_recharge.db
+    # Note: Render persistent disks require a paid plan (e.g. plan: starter).
+    # On plan: free, SQLite data resets on service redeploy/restart.

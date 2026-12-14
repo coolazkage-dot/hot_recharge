@@ -1,0 +1,6 @@
+{
+  "devDependencies": {
+    "@vitejs/plugin-legacy": "^8.2.5",
+    "terser": "^5.51.4"
+  }
+}

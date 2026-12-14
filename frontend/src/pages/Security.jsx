@@ -1,30 +1,71 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import AppShell from '../components/Layout/AppShell';
+import SafeDial from '../components/Security/SafeDial';
 import { changePassword } from '../api/auth';
-import { setSecurityPin } from '../api/wallet';
+import { getSecurityStatus, setSecurityPin, updateBiometric } from '../api/wallet';
+import { useFeedback } from '../context/ToastContext';
 
 export default function Security() {
   const [biometrics, setBiometrics] = useState(true);
-  const [pin, setPin] = useState('');
+  const [hasPin, setHasPin] = useState(false);
+  const [auditEvents, setAuditEvents] = useState([]);
+  const [savingPin, setSavingPin] = useState(false);
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdMsg, setPwdMsg] = useState(null);
   const [pinMsg, setPinMsg] = useState(null);
 
-  const handleSetPin = async () => {
-    if (pin.length !== 4) {
-      alert('PIN must be exactly 4 digits');
-      return;
-    }
+  const { showToast, triggerGlassShatter } = useFeedback();
+
+  const loadStatus = useCallback(async () => {
     try {
-      const res = await setSecurityPin(pin);
+      const status = await getSecurityStatus();
+      setHasPin(Boolean(status.has_pin));
+      setBiometrics(Boolean(status.biometric_enabled));
+      setAuditEvents(status.recent_audit_events || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadStatus();
+  }, [loadStatus]);
+
+  const handleToggleBiometric = async () => {
+    const next = !biometrics;
+    try {
+      const res = await updateBiometric(next);
       if (res.success) {
-        setPinMsg({ type: 'success', text: 'App PIN saved successfully!' });
-        setPin('');
+        setBiometrics(next);
+        showToast(next ? 'Biometric preference ENABLED' : 'Biometric preference DISABLED');
+        loadStatus();
       }
     } catch (err) {
-      setPinMsg({ type: 'error', text: err.message });
+      showToast(err.message || 'Failed to update biometric preference');
+    }
+  };
+
+  const handleDialSubmitPin = async ({ pin, currentPin }) => {
+    setSavingPin(true);
+    setPinMsg(null);
+    try {
+      const res = await setSecurityPin(pin, currentPin);
+      if (res.success) {
+        setPinMsg({ type: 'success', text: res.message || 'App PIN saved successfully!' });
+        triggerGlassShatter();
+        showToast('Security PIN updated!');
+        await loadStatus();
+        return true;
+      }
+      setPinMsg({ type: 'error', text: res.detail || 'Failed to save App PIN.' });
+      return false;
+    } catch (err) {
+      setPinMsg({ type: 'error', text: err.message || 'Failed to save App PIN.' });
+      return false;
+    } finally {
+      setSavingPin(false);
     }
   };
 
@@ -43,9 +84,11 @@ export default function Security() {
       const res = await changePassword(currentPwd, newPwd, confirmPwd);
       if (res.success) {
         setPwdMsg({ type: 'success', text: 'Password changed successfully!' });
+        showToast('Password updated!');
         setCurrentPwd('');
         setNewPwd('');
         setConfirmPwd('');
+        loadStatus();
       } else {
         setPwdMsg({ type: 'error', text: res.detail || 'Failed to update password.' });
       }
@@ -59,56 +102,67 @@ export default function Security() {
       <div className="card-section">
         <div className="section-title">
           <span>🔐 Security Controls</span>
+          <span style={{ fontSize: '11px', fontWeight: '700', color: hasPin ? 'var(--success)' : 'var(--warning)' }}>
+            {hasPin ? '● PIN Active' : '○ PIN Not Set'}
+          </span>
         </div>
 
-        {/* Biometrics */}
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          padding: '12px 0',
-          borderBottom: '1px solid #252533'
-        }}>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            padding: '12px 0',
+            borderBottom: '1px solid var(--card-border)',
+          }}
+        >
           <div>
-            <div style={{ fontSize: '13px', fontWeight: '700' }}>Biometric Authentication</div>
-            <div style={{ fontSize: '11px', color: '#8E8E93' }}>Face ID / Fingerprint prompt for transactions</div>
+            <div style={{ fontSize: '13px', fontWeight: '700', color: 'var(--text-main)' }}>Biometric Authentication</div>
+            <div className="helper-sub">Face ID / Fingerprint prompt preference</div>
           </div>
           <button
+            type="button"
             className="btn-secondary"
             style={{
               fontSize: '11px',
-              padding: '4px 10px',
-              background: biometrics ? '#34C759' : '#333'
+              padding: '5px 12px',
+              background: biometrics ? 'var(--success)' : 'var(--surface-elevated)',
+              color: biometrics ? '#fff' : 'var(--text-main)',
+              borderColor: biometrics ? 'var(--success)' : 'var(--card-border)',
             }}
-            onClick={() => setBiometrics(!biometrics)}
+            onClick={handleToggleBiometric}
           >
             {biometrics ? 'ENABLED' : 'DISABLED'}
           </button>
         </div>
 
-        {/* Security PIN */}
-        <div style={{ padding: '12px 0' }}>
-          <div style={{ fontSize: '13px', fontWeight: '700', marginBottom: '4px' }}>App Security PIN</div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <input
-              type="password"
-              className="text-input"
-              maxLength={4}
-              placeholder="4-digit PIN"
-              value={pin}
-              onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-            />
-            <button className="btn-secondary" onClick={handleSetPin}>Set PIN</button>
+        <div style={{ paddingTop: '14px' }}>
+          <div style={{ fontSize: '13px', fontWeight: '700', marginBottom: '4px', color: 'var(--text-main)' }}>
+            Safe Dial — App Security PIN
           </div>
+          <p className="helper-text">
+            Rotate or use Arrow keys / 0–9 to dial your 4-digit security PIN. Verified on the backend with bcrypt &amp; lockout protection.
+          </p>
+
+          <SafeDial hasExistingPin={hasPin} onSubmitPin={handleDialSubmitPin} disabled={savingPin} />
+
           {pinMsg && (
-            <div style={{ fontSize: '11px', color: pinMsg.type === 'success' ? '#34C759' : '#FF3B30', marginTop: '4px' }}>
+            <div
+              style={{
+                fontSize: '12px',
+                fontWeight: '700',
+                textAlign: 'center',
+                color: pinMsg.type === 'success' ? 'var(--success)' : 'var(--danger)',
+                marginTop: '8px',
+              }}
+            >
+              {pinMsg.type === 'success' ? '✓ ' : '✕ '}
               {pinMsg.text}
             </div>
           )}
         </div>
       </div>
 
-      {/* Password Management */}
       <div className="card-section">
         <div className="section-title">
           <span>🔑 Change Password</span>
@@ -121,6 +175,7 @@ export default function Security() {
               className="text-input"
               value={currentPwd}
               onChange={(e) => setCurrentPwd(e.target.value)}
+              autoComplete="current-password"
             />
           </div>
           <div className="input-group">
@@ -130,6 +185,7 @@ export default function Security() {
               className="text-input"
               value={newPwd}
               onChange={(e) => setNewPwd(e.target.value)}
+              autoComplete="new-password"
             />
           </div>
           <div className="input-group">
@@ -139,21 +195,49 @@ export default function Security() {
               className="text-input"
               value={confirmPwd}
               onChange={(e) => setConfirmPwd(e.target.value)}
+              autoComplete="new-password"
             />
           </div>
           <button type="submit" className="btn-primary">Update Password</button>
           {pwdMsg && (
-            <div style={{
-              fontSize: '12px',
-              fontWeight: '700',
-              marginTop: '8px',
-              color: pwdMsg.type === 'success' ? '#34C759' : '#FF3B30'
-            }}>
+            <div
+              style={{
+                fontSize: '12px',
+                fontWeight: '700',
+                marginTop: '8px',
+                color: pwdMsg.type === 'success' ? 'var(--success)' : 'var(--danger)',
+              }}
+            >
               {pwdMsg.text}
             </div>
           )}
         </form>
       </div>
+
+      {auditEvents.length > 0 && (
+        <div className="card-section">
+          <div className="section-title">
+            <span>🛡️ Recent Security Audit Events</span>
+          </div>
+          {auditEvents.slice(0, 6).map((ev, idx) => (
+            <div
+              key={`${ev.created_at}-${idx}`}
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                padding: '7px 0',
+                borderBottom: '1px solid var(--card-border)',
+                fontSize: '11px',
+              }}
+            >
+              <span style={{ fontWeight: '700', color: ev.severity === 'WARNING' ? 'var(--warning)' : 'var(--text-main)' }}>
+                {ev.event_type}
+              </span>
+              <span className="helper-sub">{ev.created_at?.slice(0, 19).replace('T', ' ')}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </AppShell>
   );
 }

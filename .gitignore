@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+
+# Environment & Local Secrets
+.env
+.env.*
+!.env.example
+data/.local_secret
+data/.local_storage_key
+data/.local_api_key
+data/*.db
+data/*.db-wal
+data/*.db-shm
+
+# Frontend
+frontend/node_modules/
+frontend/.oxlint/
+
+# Submission artifacts & OS
+*.zip
+.DS_Store
+Thumbs.db

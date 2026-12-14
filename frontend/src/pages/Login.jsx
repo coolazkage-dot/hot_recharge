@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { login } from '../api/auth';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 
 export default function Login() {
   const [username, setUsername] = useState('');
@@ -11,6 +12,7 @@ export default function Login() {
   const [loading, setLoading] = useState(false);
 
   const { checkAuth } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
@@ -47,19 +49,38 @@ export default function Login() {
         </div>
       </div>
 
-      <header className="app-header" style={{ justifyContent: 'center', padding: '10px 20px' }}>
+      <header className="app-header" style={{ padding: '10px 18px' }}>
         <div className="brand-badge">
           <span className="brand-logo">HOT</span>
           <span className="app-id-tag">HOT-123456789-1.0</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <a
+            href="/login"
+            className="theme-toggle-btn"
+            style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
+            title="Switch to Classic Mobile Shell"
+          >
+            Classic
+          </a>
+          <button
+            type="button"
+            className="theme-toggle-btn"
+            onClick={toggleTheme}
+            aria-label="Toggle color theme"
+            aria-pressed={theme === 'light'}
+          >
+            {theme === 'dark' ? '☀️' : '🌙'}
+          </button>
         </div>
       </header>
 
       <main className="auth-viewport">
         <div className="auth-brand">
           <span className="auth-hot-badge">HOT</span>
-          <div style={{ fontSize: '15px', fontWeight: '700', color: '#FFF' }}>Recharge</div>
-          <div style={{ fontSize: '11px', color: '#8E8E93', marginTop: '4px' }}>
-            Zimbabwe's #1 Mobile Money Platform
+          <div style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-main)' }}>Recharge</div>
+          <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+            Zimbabwe's Fintech &amp; Utility Recharge Suite
           </div>
         </div>
 
@@ -67,7 +88,7 @@ export default function Login() {
           <div className="auth-title">Welcome Back</div>
           <div className="auth-subtitle">Sign in to your HOT Recharge account</div>
 
-          {error && <div className="auth-error">{error}</div>}
+          {error && <div className="auth-error" role="alert">{error}</div>}
 
           <form onSubmit={handleSubmit}>
             <div className="input-group">
@@ -97,7 +118,7 @@ export default function Login() {
                   type="button"
                   className="pwd-toggle"
                   onClick={() => setShowPassword(!showPassword)}
-                  title="Toggle password visibility"
+                  aria-label="Toggle password visibility"
                 >
                   {showPassword ? '🔒' : '👁️'}
                 </button>

@@ -6,8 +6,9 @@ existing SQLite database. No external network, no Ethereum, no wallets.
 100% self-contained local chain.
 """
 import hashlib
-import sqlite3
 import logging
+import sqlite3
+import threading
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -26,7 +27,7 @@ def _sha256(text: str) -> str:
 
 
 def _compute_block_hash(index: int, timestamp: str, transaction_id: str,
-                         previous_hash: str, nonce: int) -> str:
+                        previous_hash: str, nonce: int) -> str:
     """Canonical hash formula: sha256(index|timestamp|tx_id|prev_hash|nonce)."""
     raw = f"{index}{timestamp}{transaction_id}{previous_hash}{nonce}"
     return _sha256(raw)
@@ -47,22 +48,23 @@ def _mine(index: int, timestamp: str, transaction_id: str,
 class BlockchainService:
     """
     Lightweight local blockchain backed by SQLite.
-
-    The chain is initialised lazily on first access; a genesis block is
-    inserted automatically when the table is empty.
     """
 
-    def __init__(self) -> None:
-        self._db_path = config.DATABASE_PATH
+    def __init__(self, db_path: Optional[str] = None) -> None:
+        self._db_path = db_path or config.DATABASE_PATH
+        self._lock = threading.Lock()
         self._init_db()
 
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
+    def reconfigure(self, db_path: str) -> None:
+        with self._lock:
+            self._db_path = db_path
+            self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
+        conn = sqlite3.connect(self._db_path, timeout=10.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 5000")
         return conn
 
     def _init_db(self) -> None:
@@ -79,17 +81,18 @@ class BlockchainService:
             previous_hash   TEXT    NOT NULL,
             hash            TEXT    NOT NULL,
             nonce           INTEGER NOT NULL,
-            miner_note      TEXT    DEFAULT 'HOT Recharge Chain v1'
+            miner_note      TEXT    DEFAULT 'HOT Recharge Chain v1',
+            user_id         INTEGER
         )
         """
         with self._connect() as conn:
             conn.execute(create_sql)
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(blockchain)").fetchall()}
+            if "user_id" not in cols:
+                conn.execute("ALTER TABLE blockchain ADD COLUMN user_id INTEGER")
             conn.commit()
 
-            count = conn.execute(
-                "SELECT COUNT(*) FROM blockchain"
-            ).fetchone()[0]
-
+            count = conn.execute("SELECT COUNT(*) FROM blockchain").fetchone()[0]
             if count == 0:
                 self._insert_genesis(conn)
 
@@ -100,8 +103,8 @@ class BlockchainService:
             """
             INSERT INTO blockchain
                 (block_index, timestamp, transaction_id, transaction_type,
-                 recipient, amount, currency, previous_hash, hash, nonce, miner_note)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 recipient, amount, currency, previous_hash, hash, nonce, miner_note, user_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 0,
@@ -115,6 +118,7 @@ class BlockchainService:
                 genesis_hash,
                 0,
                 "HOT Recharge Chain v1",
+                None,
             ),
         )
         conn.commit()
@@ -127,34 +131,28 @@ class BlockchainService:
             d["recipient_hash"] = d["recipient"]
         return d
 
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-
-    def get_chain(self) -> list[dict]:
-        """Return all blocks ordered by index (oldest first)."""
+    def get_chain(self, user_id: Optional[int] = None) -> list[dict]:
+        """Return blocks ordered by index (oldest first), optionally filtered for a user + genesis."""
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM blockchain ORDER BY block_index ASC"
-            ).fetchall()
+            if user_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM blockchain WHERE user_id = ? OR block_index = 0 ORDER BY block_index ASC",
+                    (user_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM blockchain ORDER BY block_index ASC").fetchall()
         return [self._row_to_dict(r) for r in rows]
 
     def get_latest_block(self) -> dict:
-        """Return the highest-index block in the chain."""
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM blockchain ORDER BY block_index DESC LIMIT 1"
-            ).fetchone()
+            row = conn.execute("SELECT * FROM blockchain ORDER BY block_index DESC LIMIT 1").fetchone()
         if row is None:
             raise RuntimeError("Blockchain is empty — genesis block missing.")
         return self._row_to_dict(row)
 
     def get_block_by_index(self, index: int) -> Optional[dict]:
-        """Return a single block by its index, or None if not found."""
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM blockchain WHERE block_index = ?", (index,)
-            ).fetchone()
+            row = conn.execute("SELECT * FROM blockchain WHERE block_index = ?", (index,)).fetchone()
         return self._row_to_dict(row) if row else None
 
     def add_transaction_block(
@@ -164,85 +162,63 @@ class BlockchainService:
         recipient: str,
         amount: float,
         currency: str,
+        user_id: Optional[int] = None,
     ) -> Block:
-        """
-        Mine a new block for *transaction_id* and append it to the chain.
-        Ensures recipient is hashed with SHA-256 so no raw PII ever enters the blockchain.
-        Returns the newly created Block model.
-        """
-        latest = self.get_latest_block()
-        new_index = latest["block_index"] + 1
-        previous_hash = latest["hash"]
-        timestamp = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            latest = self.get_latest_block()
+            new_index = latest["block_index"] + 1
+            previous_hash = latest["hash"]
+            timestamp = datetime.now(timezone.utc).isoformat()
 
-        # Enforce Critical Privacy Rule: sha256 hash of recipient PII
-        recipient_hash = _sha256(recipient) if recipient and recipient != "HOT-RECHARGE" else "GENESIS"
+            recipient_hash = _sha256(recipient) if recipient and recipient != "HOT-RECHARGE" else "GENESIS"
+            nonce, block_hash = _mine(new_index, timestamp, transaction_id, previous_hash)
 
-        nonce, block_hash = _mine(new_index, timestamp, transaction_id,
-                                  previous_hash)
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO blockchain
+                        (block_index, timestamp, transaction_id, transaction_type,
+                         recipient, amount, currency, previous_hash, hash, nonce, miner_note, user_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        new_index,
+                        timestamp,
+                        transaction_id,
+                        tx_type,
+                        recipient_hash,
+                        amount,
+                        currency,
+                        previous_hash,
+                        block_hash,
+                        nonce,
+                        "HOT Recharge Chain v1",
+                        user_id,
+                    ),
+                )
+                conn.commit()
 
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO blockchain
-                    (block_index, timestamp, transaction_id, transaction_type,
-                     recipient, amount, currency, previous_hash, hash, nonce, miner_note)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    new_index,
-                    timestamp,
-                    transaction_id,
-                    tx_type,
-                    recipient_hash,
-                    amount,
-                    currency,
-                    previous_hash,
-                    block_hash,
-                    nonce,
-                    "HOT Recharge Chain v1",
-                ),
+            logger.info("Block #%d mined (nonce=%d, hash=%s...)", new_index, nonce, block_hash[:12])
+            return Block(
+                index=new_index,
+                timestamp=timestamp,
+                transaction_id=transaction_id,
+                transaction_type=tx_type,
+                recipient_hash=recipient_hash,
+                amount=amount,
+                currency=currency,
+                previous_hash=previous_hash,
+                hash=block_hash,
+                nonce=nonce,
             )
-            conn.commit()
-
-        logger.info(
-            "Block #%d mined (nonce=%d, hash=%s...)", new_index, nonce, block_hash[:12]
-        )
-
-        return Block(
-            index=new_index,
-            timestamp=timestamp,
-            transaction_id=transaction_id,
-            transaction_type=tx_type,
-            recipient_hash=recipient_hash,
-            amount=amount,
-            currency=currency,
-            previous_hash=previous_hash,
-            hash=block_hash,
-            nonce=nonce,
-        )
 
     def validate_chain(self) -> dict:
-        """
-        Verify every block's hash and prev_hash linkage.
-
-        Returns::
-
-            {
-                "valid": bool,
-                "block_count": int,
-                "issues": list[str],
-            }
-        """
         chain = self.get_chain()
         issues: list[str] = []
 
         for i, block in enumerate(chain):
             idx = block["block_index"]
-
-            # --- Re-compute expected hash ---
             if idx == 0:
-                # Genesis block hash is fixed
                 expected_hash = _sha256("GENESIS_BLOCK_HOT_RECHARGE_2026")
             else:
                 expected_hash = _compute_block_hash(
@@ -259,7 +235,6 @@ class BlockchainService:
                     f"does not match recomputed hash {expected_hash[:12]}..."
                 )
 
-            # --- Check previous_hash linkage ---
             if i > 0:
                 expected_prev = chain[i - 1]["hash"]
                 if block["previous_hash"] != expected_prev:
@@ -276,7 +251,4 @@ class BlockchainService:
         }
 
 
-# ---------------------------------------------------------------------------
-# Singleton — imported by blockchain_view and any service that records a tx
-# ---------------------------------------------------------------------------
 blockchain_service = BlockchainService()

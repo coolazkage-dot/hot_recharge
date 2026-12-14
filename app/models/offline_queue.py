@@ -3,13 +3,15 @@ Offline Queue Models
 Represents encrypted payloads stored when mobile connectivity is unavailable
 """
 
-from typing import Optional, Any
 from datetime import datetime, timezone
+from typing import Optional
 import uuid
 from pydantic import BaseModel, Field
 
+
 class EncryptedQueueItem(BaseModel):
     queue_id: str = Field(default_factory=lambda: f"Q-{uuid.uuid4().hex[:10].upper()}")
+    user_id: Optional[int] = None
     transaction_id: str
     idempotency_key: str
     action_type: str  # "RECHARGE" | "ZESA" | "PAYMENT"

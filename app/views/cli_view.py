@@ -67,7 +67,7 @@ def run_cli():
             for t in txs[:10]:
                 print(f"[{t.status.value}] {t.category.value} -> {t.target_identifier} | {t.currency} {t.amount:.2f} | Ref: {t.external_reference or t.id}")
         elif choice == "4":
-            tokens = wall_vm = TokenWalletViewModel().get_purchased_tokens_and_pins()
+            tokens = TokenWalletViewModel().get_purchased_tokens_and_pins()
             print(f"\n--- Token & Voucher Wallet ({len(tokens)}) ---")
             for item in tokens:
                 print(f"[{item['category']}] {item['target']} -> {item['token_or_pin']} ({item['amount']})")

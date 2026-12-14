@@ -12,6 +12,7 @@ class CarrierNetwork(str, Enum):
     ECONET = "ECONET"
     NETONE = "NETONE"
     TELECEL = "TELECEL"
+    TELONE = "TELONE"
     UNKNOWN = "UNKNOWN"
 
 class RechargeType(str, Enum):
@@ -119,7 +120,29 @@ CATALOG_BUNDLES: list[BundleOption] = [
         price_zwg=50.00,
         validity="7 Days",
         data_allowance="1.5 GB + Voice"
-    )
+    ),
+
+    # TelOne Bundles
+    BundleOption(
+        id="telone-blaze-5gb",
+        network=CarrierNetwork.TELONE,
+        title="TelOne Blaze LTE 5GB",
+        description="5GB high-speed Blaze LTE broadband",
+        price_usd=5.00,
+        price_zwg=100.00,
+        validity="30 Days",
+        data_allowance="5 GB"
+    ),
+    BundleOption(
+        id="telone-adsl-10gb",
+        network=CarrierNetwork.TELONE,
+        title="TelOne ADSL/Fibre 10GB",
+        description="10GB fixed broadband recharge",
+        price_usd=10.00,
+        price_zwg=200.00,
+        validity="30 Days",
+        data_allowance="10 GB"
+    ),
 ]
 
 def detect_carrier(phone_number: str) -> CarrierNetwork:
@@ -134,4 +157,10 @@ def detect_carrier(phone_number: str) -> CarrierNetwork:
         return CarrierNetwork.NETONE
     elif clean_num.startswith("073"):
         return CarrierNetwork.TELECEL
+    elif (
+        clean_num.startswith("024")
+        or clean_num.startswith("029")
+        or clean_num.startswith("08677")
+    ):
+        return CarrierNetwork.TELONE
     return CarrierNetwork.UNKNOWN

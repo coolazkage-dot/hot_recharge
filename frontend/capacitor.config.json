@@ -1,0 +1,9 @@
+{
+  "appId": "zw.co.hotrecharge.app",
+  "appName": "HOT Recharge",
+  "webDir": "dist-mobile",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  }
+}

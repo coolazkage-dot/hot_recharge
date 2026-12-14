@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { register } from '../api/auth';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 
 export default function Register() {
   const [fullName, setFullName] = useState('');
@@ -14,6 +15,7 @@ export default function Register() {
   const [loading, setLoading] = useState(false);
 
   const { checkAuth } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
@@ -35,8 +37,8 @@ export default function Register() {
       return;
     }
 
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters and include a letter and number.');
       return;
     }
 
@@ -77,27 +79,45 @@ export default function Register() {
         </div>
       </div>
 
-      <header className="app-header" style={{ justifyContent: 'center', padding: '10px 20px' }}>
+      <header className="app-header" style={{ padding: '10px 18px' }}>
         <div className="brand-badge">
           <span className="brand-logo">HOT</span>
           <span className="app-id-tag">HOT-123456789-1.0</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <a
+            href="/register"
+            className="theme-toggle-btn"
+            style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
+          >
+            Classic
+          </a>
+          <button
+            type="button"
+            className="theme-toggle-btn"
+            onClick={toggleTheme}
+            aria-label="Toggle color theme"
+            aria-pressed={theme === 'light'}
+          >
+            {theme === 'dark' ? '☀️' : '🌙'}
+          </button>
         </div>
       </header>
 
       <main className="auth-viewport">
         <div className="auth-brand">
           <span className="auth-hot-badge">HOT</span>
-          <div style={{ fontSize: '15px', fontWeight: '700', color: '#FFF' }}>Recharge</div>
-          <div style={{ fontSize: '11px', color: '#8E8E93', marginTop: '4px' }}>
-            Zimbabwe's #1 Mobile Money Platform
+          <div style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-main)' }}>Recharge</div>
+          <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+            Zimbabwe's Fintech &amp; Utility Recharge Suite
           </div>
         </div>
 
         <div className="auth-card">
           <div className="auth-title">Create Account</div>
-          <div className="auth-subtitle">Join HOT Recharge today — it's free</div>
+          <div className="auth-subtitle">Join HOT Recharge today — demo wallet pre-loaded</div>
 
-          {error && <div className="auth-error">{error}</div>}
+          {error && <div className="auth-error" role="alert">{error}</div>}
 
           <form onSubmit={handleSubmit}>
             <div className="input-group">
@@ -142,7 +162,7 @@ export default function Register() {
                 <input
                   type={showPassword ? 'text' : 'password'}
                   className="text-input"
-                  placeholder="Min. 6 characters"
+                  placeholder="Min. 8 chars with letter & number"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete="new-password"
@@ -151,7 +171,7 @@ export default function Register() {
                   type="button"
                   className="pwd-toggle"
                   onClick={() => setShowPassword(!showPassword)}
-                  title="Toggle password visibility"
+                  aria-label="Toggle password visibility"
                 >
                   {showPassword ? '🔒' : '👁️'}
                 </button>
