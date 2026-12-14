@@ -17,7 +17,7 @@
   },
   "devDependencies": {
     "@capacitor/android": "^9.2.0",
-    "@capacitor/cli": "^8.7.1",
+    "@capacitor/cli": "^9.2.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-legacy": "^8.2.5",
