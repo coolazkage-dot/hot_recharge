@@ -21,7 +21,7 @@ from app.services.auth_service import (
     revoke_request_session,
     verify_password,
 )
-from app.services.rate_limiter import rate_limiter
+from app.services.rate_limiter import get_client_ip, rate_limiter
 from app.services.storage_service import storage_service
 
 router = APIRouter()
@@ -41,8 +41,14 @@ class RegisterPayload(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=100)
     username: str = Field(..., min_length=3, max_length=32)
     email: str = Field(..., min_length=5, max_length=120)
+    phone_number: Optional[str] = Field(default=None, max_length=20)
     password: str = Field(..., min_length=6, max_length=128)
     confirm_password: str = Field(..., min_length=6, max_length=128)
+
+
+class PhoneUpdatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    phone_number: str = Field(..., min_length=9, max_length=20)
 
 
 class ChangePasswordPayload(BaseModel):
@@ -55,13 +61,6 @@ class ChangePasswordPayload(BaseModel):
 class PasswordResetRequestPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     email: str = Field(..., min_length=5, max_length=120)
-
-
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
 
 
 def _set_session_cookie(response: JSONResponse, token: str) -> None:
@@ -514,7 +513,7 @@ def register_page(request: Request):
 
 @router.post("/api/auth/login")
 def api_login(payload: LoginPayload, request: Request):
-    ip = _client_ip(request)
+    ip = get_client_ip(request)
     username = payload.username.strip()
     password = payload.password
 
@@ -538,14 +537,14 @@ def api_login(payload: LoginPayload, request: Request):
     token = create_session_token(user["id"], user_agent=ua)
     storage_service.log_audit("LOGIN_SUCCESS", severity="INFO", user_id=user["id"], ip_address=ip)
 
-    response = JSONResponse({"success": True, "redirect": "/"})
+    response = JSONResponse({"success": True, "redirect": "/", "token": token})
     _set_session_cookie(response, token)
     return response
 
 
 @router.post("/api/auth/register")
 def api_register(payload: RegisterPayload, request: Request):
-    ip = _client_ip(request)
+    ip = get_client_ip(request)
     allowed, retry_after = rate_limiter.check_and_record(f"register:{ip}", 10, 60)
     if not allowed:
         return JSONResponse(
@@ -585,15 +584,22 @@ def api_register(payload: RegisterPayload, request: Request):
     if storage_service.email_exists(email):
         return JSONResponse({"detail": "An account with this email already exists."}, status_code=409)
 
+    phone_number = (payload.phone_number or "").strip() or None
+    if phone_number:
+        if not re.match(r"^(07[1378]\d{7}|\+?2637[1378]\d{7})$", phone_number):
+            return JSONResponse({"detail": "Invalid Zimbabwe mobile number (use 077/078/071/073...)."}, status_code=400)
+        if storage_service.phone_exists(phone_number):
+            return JSONResponse({"detail": "An account with this phone number already exists."}, status_code=409)
+
     hashed = hash_password(password)
-    user_id = storage_service.create_user(full_name, username, email, hashed)
+    user_id = storage_service.create_user(full_name, username, email, hashed, phone_number=phone_number)
 
     revoke_request_session(request)
     ua = request.headers.get("user-agent", "")
     token = create_session_token(user_id, user_agent=ua)
     storage_service.log_audit("USER_REGISTERED", severity="INFO", user_id=user_id, ip_address=ip)
 
-    response = JSONResponse({"success": True, "redirect": "/"})
+    response = JSONResponse({"success": True, "redirect": "/", "token": token})
     _set_session_cookie(response, token)
     return response
 
@@ -603,7 +609,7 @@ def api_logout(request: Request):
     user = get_current_user(request)
     revoke_request_session(request)
     if user:
-        storage_service.log_audit("LOGOUT", severity="INFO", user_id=user["id"], ip_address=_client_ip(request))
+        storage_service.log_audit("LOGOUT", severity="INFO", user_id=user["id"], ip_address=get_client_ip(request))
     response = JSONResponse({"success": True})
     response.delete_cookie("hot_session", path="/")
     return response
@@ -617,14 +623,34 @@ def api_me(request: Request):
         "full_name": user["full_name"],
         "username": user["username"],
         "email": user["email"],
+        "phone_number": user.get("phone_number"),
+        "hot_account_id": user.get("hot_account_id") or f"HOT-{100000 + user['id']:06d}",
+        "biometric_enabled": bool(user.get("biometric_enabled", 1)),
+        "app_lock_enabled": bool(user.get("app_lock_enabled", 0)),
+        "app_lock_timeout_seconds": int(user.get("app_lock_timeout_seconds") or 60),
+        "has_pin": storage_service.get_user_pin_hash(user["id"]) is not None,
         "role": user.get("role", "USER"),
+        "app_identifier": config.APP_IDENTIFIER,
+        "simulated_mode": config.SIMULATED_PROVIDER_MODE,
         "created_at": user["created_at"],
     }
 
 
+@router.post("/api/auth/phone")
+def update_phone(payload: PhoneUpdatePayload, user: dict = Depends(require_auth)):
+    raw_phone = payload.phone_number.strip()
+    if not re.match(r"^(07[1378]\d{7}|\+?2637[1378]\d{7})$", raw_phone):
+        return JSONResponse({"detail": "Invalid Zimbabwe mobile number (use 077/078/071/073...)."}, status_code=400)
+    try:
+        normalized = storage_service.update_user_phone(user["id"], raw_phone)
+        return {"success": True, "phone_number": normalized}
+    except ValueError as exc:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+
 @router.post("/api/auth/change-password")
 def change_password(payload: ChangePasswordPayload, request: Request, user: dict = Depends(require_auth)):
-    ip = _client_ip(request)
+    ip = get_client_ip(request)
     allowed, retry_after = rate_limiter.check_and_record(f"chgpwd:{user['id']}", 5, 60)
     if not allowed:
         return JSONResponse(
@@ -656,14 +682,14 @@ def change_password(payload: ChangePasswordPayload, request: Request, user: dict
     new_token = create_session_token(user["id"], user_agent=request.headers.get("user-agent", ""))
     storage_service.log_audit("PASSWORD_CHANGED", severity="INFO", user_id=user["id"], ip_address=ip)
 
-    response = JSONResponse({"success": True, "message": "Password changed successfully."})
+    response = JSONResponse({"success": True, "message": "Password changed successfully.", "token": new_token})
     _set_session_cookie(response, new_token)
     return response
 
 
 @router.post("/api/auth/request-reset")
 def request_password_reset(payload: PasswordResetRequestPayload, request: Request):
-    ip = _client_ip(request)
+    ip = get_client_ip(request)
     rate_limiter.check_and_record(f"reset:{ip}", 5, 60)
     # Non-enumerating generic response; email delivery requires external SMTP integration
     return {
@@ -683,11 +709,14 @@ def get_user_profile(request: Request):
         "full_name": user["full_name"],
         "username": user["username"],
         "email": user["email"],
+        "phone_number": user.get("phone_number"),
+        "hot_account_id": user.get("hot_account_id") or f"HOT-{100000 + user['id']:06d}",
         "role": user.get("role", "USER"),
         "biometric_enabled": bool(user.get("biometric_enabled", 1)),
         "created_at": user["created_at"],
         "usd_balance": wallet["usd_balance"],
         "zwg_balance": wallet["zwg_balance"],
         "has_pin": has_pin,
+        "app_identifier": config.APP_IDENTIFIER,
         "simulated_mode": config.SIMULATED_PROVIDER_MODE,
     }

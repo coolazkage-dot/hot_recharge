@@ -3,7 +3,6 @@
   "appName": "HOT Recharge",
   "webDir": "dist-mobile",
   "server": {
-    "androidScheme": "https",
-    "cleartext": true
+    "androidScheme": "https"
   }
 }

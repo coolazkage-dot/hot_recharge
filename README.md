@@ -1,73 +1,58 @@
 # HOT Recharge Mobile App — CSZ Competition Edition
-**Submission Identifier:** `HOT-123456789-1.0`  
-**App Identifier:** `HOT-123456789-1.0`  
+**App Identifier:** `HOT-123456789-1.0` *(set `APP_IDENTIFIER` env var to your HOT AccountId before building/deploying)*  
 **Motto:** *"Your Code. The Next Recharge."*  
 **Organized by:** Computer Society of Zimbabwe (CSZ) & Powered by HOT Recharge  
 
 ---
 
-## 🌟 Executive Summary
+## Executive Summary
 
-HOT Recharge Mobile is a hardened, dual-interface (**Classic Mobile Shell** at `/` and **React SPA** at `/app`) fintech & utility recharge platform built on FastAPI, SQLite, and React. It enables Zimbabwean consumers and agents to purchase multi-carrier airtime, data bundles, and prepaid ZESA electricity tokens, manage virtual payment cards, queue transactions offline with AES-256-GCM encryption, and verify ledger records against a local SHA-256 tamper-evident audit chain.
+HOT Recharge Mobile is a hardened, MVVM-structured fintech & utility recharge platform built with FastAPI, SQLite, React, and Capacitor Android (`minSdkVersion = 24`). It supports multi-carrier Zimbabwe airtime and data bundles, ZESA prepaid electricity tokens, utility/merchant bill payments, virtual payment cards, on-device + server-side AES-256-GCM encrypted offline queueing, USSD/SMS zero-data fallback, and a tamper-evident SHA-256 audit ledger.
 
 > [!IMPORTANT]
-> **Demonstration / Sandbox Mode Notice:** When `HOT_SIMULATED_MODE=true` (default for local development and evaluation), telecom recharges, ZESA token generation, virtual card issuance, and self-service wallet deposits run against the embedded `mock_hot_server.py` (`/api/v3`). They do **not** execute live MNO/ZETDC transfers or real monetary movements.
+> **Simulated vs. Live HOT v3 Mode:** When `HOT_SIMULATED_MODE=true` (default for local/demo evaluation), recharges, ZESA tokens, bill payments, and sandbox wallet deposits run against the embedded `mock_hot_server.py` (`/api/v3`). To connect live HOT Recharge v3, set `HOT_SIMULATED_MODE=false`, `HOT_API_BASE_URL=https://...`, `HOT_API_KEY=...`, and `APP_IDENTIFIER=HOT-<YOUR_ACCOUNT_ID>-1.0`.
 
 ---
 
-## 🎯 Problem, Solution & Target Users
+## Core Capabilities
 
-- **Problem:** Mobile recharge and electricity token apps in emerging markets must operate reliably under intermittent 2G/3G connectivity, low-RAM Android hardware (< 2 GB RAM), and strict financial integrity requirements—including the *"Zero-Data Paradox"* (needing to buy data when you already have none).
-- **Solution:** A lightweight MVVM FastAPI backend paired with an AES-256-GCM encrypted offline queue, USSD/SMS fallback generator, atomic Decimal-validated SQLite wallet transactions, idempotency deduplication, and an accessible mobile-first UI (both Classic Shell and React SPA).
-- **Target Users:** Everyday mobile & prepaid electricity consumers in Zimbabwe, informal airtime/ZESA resellers, and competition judges evaluating security, reliability, and UX.
-
----
-
-## 🏆 Core Features
-
-1. **Authentication & Account Security (`app/services/auth_service.py`, `app/views/auth_view.py`)**
-   - `bcrypt` password hashing, HTTP-only `itsdangerous` signed session cookies with server-side `jti` revocation in SQLite, sliding-window rate limiting, and non-enumerating password reset endpoint.
-2. **Multi-Carrier Airtime, Bundles & ZESA Prepaid Electricity (`app/viewmodels/`)**
-   - Carrier detection (`077/078` Econet, `071` NetOne, `073` Telecel), 11-digit ZESA meter verification, 20-digit token formatting, 1-tap copy, and WhatsApp receipt sharing.
-3. **Atomic User-Scoped Wallets & Idempotency (`app/services/storage_service.py`)**
-   - `BEGIN IMMEDIATE` SQLite wallet debits/credits using `Decimal` arithmetic (`to_money_decimal`), per-user wallet/transaction/card isolation, and UUID `idempotency_key` deduplication.
-4. **Zero-Data Paradox Solver & Encrypted Offline Queue (`app/services/offline_queue_service.py`, `app/services/ussd_sms_bridge.py`)**
-   - AES-256-GCM payload encryption stored in `offline_queue` with idempotency checks on reconnect, plus USSD dial strings and SMS fallback generation.
-5. **Virtual Payment Cards & Safe Dial Security PIN (`frontend/src/components/Security/SafeDial.jsx`)**
-   - Encrypted card PAN/CVV storage, `bcrypt`-hashed card/app PINs with 5-attempt lockout, and an accessible circular **Safe Dial** UI supporting mouse/touch drag, click, and full keyboard navigation.
-6. **Light / Dark Theme & Glass Shatter Feedback (`frontend/src/context/ThemeContext.jsx`, `frontend/src/components/Effects/GlassShatter.jsx`)**
-   - FOUC-free Light/Dark theme switching persisted in `localStorage` with OS preference detection, plus GPU-friendly **Glass Shatter** feedback on successful milestones (respecting `prefers-reduced-motion`).
-7. **Cryptographic Audit Ledger & Procedural SVG Wallpapers (`app/services/blockchain_service.py`, `app/viewmodels/wallpaper_viewmodel.py`)**
-   - Authenticated SHA-256 proof-of-work audit chain with hashed recipient PII, plus < 3 KB procedural SVG wallpapers.
+1. **Authentication & Dual Web/Mobile Sessions (`app/services/auth_service.py`, `app/views/auth_view.py`)**
+   - `bcrypt` password hashing, signed `itsdangerous` session tokens verified against server-side SQLite `jti` revocation, HTTP-only cookies for web + `Authorization: Bearer` tokens for standalone Capacitor mobile, sliding-window rate limiting, and session rotation on password change.
+2. **All Zimbabwe Networks, Bundles, ZESA & Bill Payments (`app/viewmodels/`)**
+   - Carrier auto-detection (`077/078` Econet, `071` NetOne, `073` Telecel, `024/029/08677` TelOne), 11-digit ZESA meter lookup & 20-digit token formatting, and Bill & Merchant Payments (`City of Harare`, `ZINWA`, `TelOne`, `Nyaradzo`, `DStv`, `HOT Merchant Till`).
+3. **Financial Integrity & Provider Reconciliation (`app/services/storage_service.py`, `app/services/reconciliation_service.py`)**
+   - `BEGIN IMMEDIATE` atomic SQLite wallet debits/credits with `Decimal` arithmetic (`to_money_decimal`), UUID `idempotency_key` deduplication, and `UNCONFIRMED` transaction reconciliation on ambiguous provider timeouts/5xx responses.
+4. **Zero-Data Paradox Solver: On-Device + Server Offline Queue (`frontend/src/services/offlineVault.js`, `app/services/offline_queue_service.py`, `app/services/ussd_sms_bridge.py`)**
+   - AES-GCM encrypted queueing directly on the phone when offline (with automatic replay via idempotency keys on reconnect) plus clickable `tel:*188*...#` USSD and `sms:30303` fallback links.
+5. **Encrypted Virtual Cards & Safe Dial PIN (`app/services/storage_service.py`, `frontend/src/components/Security/SafeDial.jsx`)**
+   - AES-256-GCM encryption for both virtual card PAN (`encrypted_pan`) and CVV (`encrypted_cvv`), `bcrypt` PIN hashing with 5-attempt lockout, and an accessible Safe Dial UI.
+6. **Tamper-Evident Audit Ledger & Lightweight UI (`app/services/blockchain_service.py`)**
+   - SHA-256 proof-of-work audit chain with hashed PII, Light/Dark theme switching, and procedural SVG wallpapers.
 
 ---
 
-## 🚀 Quick Start Guide
+## Quick Start
 
-### Prerequisites
-- Python 3.10+ (tested on Python 3.14.3)
-- Node.js 20+ (only if rebuilding the React SPA in `frontend/`)
-
-### 1. Install Dependencies
+### 1. Run Locally (Python 3.10+)
 ```bash
 pip install -r requirements.txt
-```
-
-### 2. Run the Application
-```bash
 python run_app.py
 ```
-- **Classic Mobile Shell:** `http://127.0.0.1:8000/`
 - **React SPA:** `http://127.0.0.1:8000/app`
+- **Classic Mobile Shell:** `http://127.0.0.1:8000/`
 - **Health Check:** `http://127.0.0.1:8000/health`
 
-### 3. Rebuild the React SPA (Optional)
+### 2. Deploy Backend (Docker / Render)
+See [DEPLOYMENT.md](DEPLOYMENT.md) for Docker and `render.yaml` deployment instructions.
+
+### 3. Build Web, Mobile & Android APK
+Set your `APP_IDENTIFIER` and deployed backend URL (`VITE_API_BASE_URL`), then run:
 ```bash
-cd frontend
-npm install
-npm run lint
-npm run build
+export APP_IDENTIFIER=HOT-<YOUR_ACCOUNT_ID>-1.0
+export VITE_API_BASE_URL=https://your-deployed-backend.onrender.com
+./build_all.sh   # or build_all.bat on Windows
 ```
+*(You can also configure the backend HTTPS URL at runtime from the Login screen in the standalone Android app.)*
 
 ### 4. Run Automated Tests & Memory Benchmark
 ```bash
@@ -77,12 +62,10 @@ python benchmark_memory.py
 
 ---
 
-## 📋 Official Competition Guidelines (Placeholder)
-
-> [!NOTE]
-> The official CSZ / HOT Recharge competition judging rubric and submission guidelines have not yet been received. Once provided, official scoring criteria, integration requirements, and verification steps will be incorporated here.
-
----
-
-## ⚖️ License & Notices
-Built with open-source libraries under permissive licenses. See [THIRD_PARTY_NOTICES.md](file:///c:/Users/USER/Downloads/hot_recharge_submission_HOT-123456789-1.0/THIRD_PARTY_NOTICES.md).
+## Documentation & Notices
+- [Submission Entry Guide](SUBMISSION_ENTRY_GUIDE.md)
+- [Security Model](SECURITY.md)
+- [Deployment Guide](DEPLOYMENT.md)
+- [HOT v3 API Spec](HOT_V3_API_SPEC.md)
+- [Test Accounts & Sample Inputs](TEST_ACCOUNTS.md)
+- [Third-Party Notices](THIRD_PARTY_NOTICES.md)

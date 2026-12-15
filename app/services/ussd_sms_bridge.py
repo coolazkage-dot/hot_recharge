@@ -73,4 +73,27 @@ class UssdAndSmsBridge:
             "sms_uri": f"sms:{self.HOT_SMS_GATEWAY}?body={body.replace(' ', '%20')}"
         }
 
+    def generate_payment_ussd(self, biller_id: str, account_reference: str, amount: float) -> str:
+        """
+        Generates USSD string for bill or merchant payment.
+        Format *188*3*biller*account*amount#
+        """
+        amt_str = f"{amount:.2f}".rstrip("0").rstrip(".")
+        clean_ref = account_reference.strip().replace(" ", "")
+        return f"*188*3*{biller_id}*{clean_ref}*{amt_str}#"
+
+    def generate_payment_sms(
+        self, biller_id: str, account_reference: str, amount: float, currency: str = "USD"
+    ) -> Dict[str, str]:
+        """
+        Generates SMS payload for bill or merchant payment via SMS gateway.
+        """
+        clean_ref = account_reference.strip().replace(" ", "")
+        body = f"HOT PAY {biller_id.upper()} {clean_ref} {amount:.2f} {currency}"
+        return {
+            "recipient": self.HOT_SMS_GATEWAY,
+            "body": body,
+            "sms_uri": f"sms:{self.HOT_SMS_GATEWAY}?body={body.replace(' ', '%20')}"
+        }
+
 ussd_sms_bridge = UssdAndSmsBridge()

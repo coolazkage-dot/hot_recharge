@@ -52,6 +52,7 @@ EXCLUDE_FILES = {
     ".local_api_key",
     ".local_secret",
     ".local_storage_key",
+    "IMPLEMENTATION_AUDIT.md",
     OUTPUT_ZIP.name,
 }
 

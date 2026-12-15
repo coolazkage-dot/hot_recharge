@@ -29,9 +29,9 @@ All third-party Python and Node.js libraries used in this software are open-sour
 | **react** | `^19.3.1` | MIT License |
 | **react-dom** | `^19.3.1` | MIT License |
 | **react-router-dom** | `^7.18.6` | MIT License |
-| **@capacitor/core** | `^8.x` | MIT License |
-| **@capacitor/cli** | `^8.x` | MIT License |
-| **@capacitor/android** | `^8.x` | MIT License |
+| **@capacitor/core** | `^9.2.0` | MIT License |
+| **@capacitor/cli** | `^8.7.1` | MIT License |
+| **@capacitor/android** | `^9.2.0` | MIT License |
 | **vite** | `^8.3.6` | MIT License |
 | **@vitejs/plugin-react** | `^6.1.2` | MIT License |
 | **@vitejs/plugin-legacy** | `^8.2.5` | MIT License |

@@ -6,13 +6,18 @@ APP_ID="${APP_IDENTIFIER:-HOT-123456789-1.0}"
 if [[ "$APP_ID" != HOT-* ]]; then
   APP_ID="HOT-${APP_ID}-1.0"
 fi
+export VITE_APP_IDENTIFIER="$APP_ID"
 
 echo "============================================================"
 echo " Building HOT Recharge Web, Mobile & Android APK ($APP_ID)"
+if [[ -n "${VITE_API_BASE_URL:-}" ]]; then
+  echo " Mobile API Base URL: $VITE_API_BASE_URL"
+fi
 echo "============================================================"
 
 cd "$ROOT_DIR/frontend"
 npm install
+npm run lint
 npm run build
 npm run build -- --mode mobile
 npx cap sync android

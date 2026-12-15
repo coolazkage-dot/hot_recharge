@@ -2,6 +2,7 @@ import React from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useNavigate } from 'react-router-dom';
+import { APP_IDENTIFIER, isStandaloneMobile } from '../../api/client';
 
 export default function Header() {
   const { user, logout } = useAuth();
@@ -17,17 +18,19 @@ export default function Header() {
     <header className="app-header">
       <div className="brand-badge">
         <span className="brand-logo">HOT</span>
-        <span className="app-id-tag">HOT-123456789-1.0</span>
+        <span className="app-id-tag">{user?.app_identifier || APP_IDENTIFIER}</span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-        <a
-          href="/"
-          className="theme-toggle-btn"
-          style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
-          title="Switch to Classic Mobile Shell"
-        >
-          Classic
-        </a>
+        {!isStandaloneMobile && (
+          <a
+            href="/"
+            className="theme-toggle-btn"
+            style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
+            title="Switch to Classic Mobile Shell"
+          >
+            Classic
+          </a>
+        )}
         <button
           type="button"
           className="theme-toggle-btn"

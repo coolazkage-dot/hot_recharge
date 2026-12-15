@@ -2,7 +2,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import AppShell from '../components/Layout/AppShell';
 import { getBalances } from '../api/wallet';
 import { getBundles, rechargeAirtime, rechargeBundle, redeemVoucher } from '../api/recharge';
+import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/ToastContext';
+import { enqueueDeviceOfflineTx } from '../services/offlineVault';
 
 function detectCarrier(val) {
   let clean = val.trim().replace(/[\s-]+/g, '');
@@ -32,7 +34,8 @@ export default function Recharge() {
   const [voucherMsg, setVoucherMsg] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  const { showToast, triggerGlassShatter } = useFeedback();
+  const { user } = useAuth();
+  const { showToast, triggerGlassShatter, isOnline } = useFeedback();
 
   const loadData = useCallback(async () => {
     try {
@@ -61,10 +64,26 @@ export default function Recharge() {
       showToast('Please enter a valid Zimbabwe mobile number');
       return;
     }
+    const idem = window.crypto?.randomUUID ? window.crypto.randomUUID() : undefined;
+    const payload = { phone_number: phone.trim(), amount: Number(amount), currency, idempotency_key: idem };
     setLoading(true);
     setRechargeMsg(null);
     try {
-      const idem = window.crypto?.randomUUID ? window.crypto.randomUUID() : undefined;
+      if (!isOnline) {
+        const queued = await enqueueDeviceOfflineTx('AIRTIME', '/api/app/recharge/airtime', payload, {
+          target: phone.trim(),
+          label: `${carrier} Airtime`,
+        });
+        setRechargeMsg({
+          type: 'offline',
+          text: queued.message,
+          ref: queued.reference,
+          ussd: queued.ussd_code,
+          sms: queued.sms_info,
+        });
+        return;
+      }
+
       const res = await rechargeAirtime(phone.trim(), Number(amount), currency, idem);
       if (res.offline_queued) {
         setRechargeMsg({
@@ -88,7 +107,21 @@ export default function Recharge() {
         setRechargeMsg({ type: 'error', text: res.error || 'Recharge failed' });
       }
     } catch (err) {
-      setRechargeMsg({ type: 'error', text: err.message || 'Recharge request failed' });
+      if (err?.isOffline) {
+        const queued = await enqueueDeviceOfflineTx('AIRTIME', '/api/app/recharge/airtime', payload, {
+          target: phone.trim(),
+          label: `${carrier} Airtime`,
+        });
+        setRechargeMsg({
+          type: 'offline',
+          text: queued.message,
+          ref: queued.reference,
+          ussd: queued.ussd_code,
+          sms: queued.sms_info,
+        });
+      } else {
+        setRechargeMsg({ type: 'error', text: err.message || 'Recharge request failed' });
+      }
     } finally {
       setLoading(false);
     }
@@ -99,10 +132,22 @@ export default function Recharge() {
       showToast('Please enter a valid mobile number first');
       return;
     }
+    const idem = window.crypto?.randomUUID ? window.crypto.randomUUID() : undefined;
+    const selectedB = bundles.find((b) => b.id === bundleId);
+    const estAmt = selectedB ? (currency === 'USD' ? selectedB.price_usd : selectedB.price_zwg) : Number(amount);
+    const payload = { phone_number: phone.trim(), bundle_id: bundleId, currency, amount: estAmt, idempotency_key: idem };
     setLoading(true);
     setRechargeMsg(null);
     try {
-      const idem = window.crypto?.randomUUID ? window.crypto.randomUUID() : undefined;
+      if (!isOnline) {
+        const queued = await enqueueDeviceOfflineTx('BUNDLE', '/api/app/recharge/bundle', payload, {
+          target: phone.trim(),
+          label: selectedB?.title || bundleId,
+        });
+        setRechargeMsg({ type: 'offline', text: queued.message, ref: queued.reference, ussd: queued.ussd_code, sms: queued.sms_info });
+        return;
+      }
+
       const res = await rechargeBundle(phone.trim(), bundleId, currency, idem);
       if (res.offline_queued) {
         setRechargeMsg({ type: 'offline', text: res.message, ref: res.reference, ussd: res.ussd_code, sms: res.sms_info });
@@ -113,7 +158,15 @@ export default function Recharge() {
         setRechargeMsg({ type: 'error', text: res.error || 'Bundle activation failed' });
       }
     } catch (err) {
-      setRechargeMsg({ type: 'error', text: err.message || 'Bundle request failed' });
+      if (err?.isOffline) {
+        const queued = await enqueueDeviceOfflineTx('BUNDLE', '/api/app/recharge/bundle', payload, {
+          target: phone.trim(),
+          label: selectedB?.title || bundleId,
+        });
+        setRechargeMsg({ type: 'offline', text: queued.message, ref: queued.reference, ussd: queued.ussd_code, sms: queued.sms_info });
+      } else {
+        setRechargeMsg({ type: 'error', text: err.message || 'Bundle request failed' });
+      }
     } finally {
       setLoading(false);
     }
@@ -286,7 +339,9 @@ export default function Recharge() {
               }}
             >
               {rechargeMsg.type === 'success'
-                ? '✓ Transaction Successful (Simulated Demo)'
+                ? user?.simulated_mode === false
+                  ? '✓ Transaction Successful'
+                  : '✓ Transaction Successful (Simulated Demo)'
                 : rechargeMsg.type === 'offline'
                 ? '🔒 Offline Encrypted & Queued'
                 : '✕ Transaction Failed'}
@@ -331,12 +386,18 @@ export default function Recharge() {
               <div className="ussd-fallback-box">
                 {rechargeMsg.ussd && (
                   <div>
-                    <strong>USSD Zero-Data Dial:</strong> <code>{rechargeMsg.ussd}</code>
+                    <strong>USSD Zero-Data Dial:</strong>{' '}
+                    <a href={`tel:${encodeURIComponent(rechargeMsg.ussd)}`} style={{ color: 'var(--secondary)', fontWeight: '700' }}>
+                      {rechargeMsg.ussd}
+                    </a>
                   </div>
                 )}
                 {rechargeMsg.sms && (
                   <div style={{ marginTop: '4px' }}>
-                    <strong>SMS ({rechargeMsg.sms.recipient}):</strong> <code>{rechargeMsg.sms.body}</code>
+                    <strong>SMS ({rechargeMsg.sms.recipient}):</strong>{' '}
+                    <a href={rechargeMsg.sms.sms_uri} style={{ color: 'var(--secondary)', fontWeight: '700' }}>
+                      {rechargeMsg.sms.body}
+                    </a>
                   </div>
                 )}
               </div>

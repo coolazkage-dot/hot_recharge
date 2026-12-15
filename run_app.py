@@ -22,6 +22,8 @@ from app.services.reconciliation_service import reconciliation_service
 from app.services.storage_service import storage_service
 from app.views.auth_view import router as auth_router
 from app.views.blockchain_view import router as blockchain_router
+from app.views.transfer_view import router as transfer_router
+from app.views.vault_view import router as vault_router
 from app.views.web_mobile_view import router as web_router
 
 logger = logging.getLogger(__name__)
@@ -163,6 +165,12 @@ def create_app() -> FastAPI:
     # Mount Blockchain Audit & Integrity Endpoints
     main_app.include_router(blockchain_router)
 
+    # Mount P2P Send & Receive Money Endpoints
+    main_app.include_router(transfer_router)
+
+    # Mount HOT Vault Security & App Lock Endpoints
+    main_app.include_router(vault_router)
+
     # Mount Mobile Web Interface (/)
     main_app.include_router(web_router)
 
@@ -174,7 +182,8 @@ def create_app() -> FastAPI:
         if not index_file.exists():
             return JSONResponse({"detail": "React SPA build not found."}, status_code=404)
         candidate = (dist_path / spa_path).resolve()
-        if spa_path and candidate.is_file() and str(candidate).startswith(str(dist_path.resolve())):
+        dist_root = dist_path.resolve()
+        if spa_path and candidate.is_file() and candidate.is_relative_to(dist_root):
             return FileResponse(str(candidate))
         return FileResponse(str(index_file))
 

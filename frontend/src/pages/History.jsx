@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import AppShell from '../components/Layout/AppShell';
+import { api } from '../api/client';
 import { getTransactions, syncOfflineQueue } from '../api/recharge';
 import { useFeedback } from '../context/ToastContext';
+import { listDeviceQueuedItems, syncDeviceOfflineQueue } from '../services/offlineVault';
 
-const FILTERS = ['ALL', 'AIRTIME', 'BUNDLE', 'ZESA', 'VOUCHER', 'DEPOSIT', 'OFFLINE'];
+const FILTERS = ['ALL', 'AIRTIME', 'BUNDLE', 'ZESA', 'PAYMENT', 'VOUCHER', 'DEPOSIT', 'OFFLINE'];
 const HISTORY_CACHE_KEY = 'hot_tx_history_cache';
 
 export default function History() {
@@ -22,17 +24,24 @@ export default function History() {
 
   const loadTxs = useCallback(async () => {
     setLoading(true);
+    const deviceQueued = listDeviceQueuedItems();
     try {
       const data = await getTransactions();
-      const list = data || [];
-      setTxs(list);
+      const serverList = data || [];
+      const seenKeys = new Set(serverList.map((t) => t.idempotency_key).filter(Boolean));
+      const merged = [...deviceQueued.filter((d) => !seenKeys.has(d.idempotency_key)), ...serverList];
+      setTxs(merged);
       try {
-        localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(list.slice(0, 100)));
+        localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(merged.slice(0, 100)));
       } catch {
         // ignore storage quota errors
       }
     } catch {
-      // Keep offline cached transactions visible when network is unavailable
+      // Keep offline cached + device queued transactions visible when network is unavailable
+      setTxs((prev) => {
+        const seenKeys = new Set(prev.map((t) => t.idempotency_key).filter(Boolean));
+        return [...deviceQueued.filter((d) => !seenKeys.has(d.idempotency_key)), ...prev];
+      });
     } finally {
       setLoading(false);
     }
@@ -51,8 +60,10 @@ export default function History() {
 
   const handleSyncOffline = async () => {
     try {
+      const dev = await syncDeviceOfflineQueue((p, b) => api.post(p, b));
       const res = await syncOfflineQueue();
-      showToast(res.message || `Synced ${res.synced || 0} offline transaction(s)`);
+      const total = (dev.synced || 0) + (res.synced || 0);
+      showToast(`Synced ${total} offline transaction(s)`);
       loadTxs();
     } catch (err) {
       showToast(err.message || 'Sync failed');

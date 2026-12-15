@@ -22,6 +22,7 @@ import uuid
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException
 
+from app.models.payment import CATALOG_BILLERS, PaymentRequest
 from app.models.recharge import RechargeRequest
 from app.models.user import UserLogin, UserRegistration
 from app.models.zesa import ZesaPurchaseRequest, format_20_digit_token
@@ -260,6 +261,58 @@ def zesa_purchase(req: ZesaPurchaseRequest):
             "rea_levy": round(req.amount * 0.06, 2),
             "vat": 0.00,
             "message": f"[DEMO] ZESA Token generated for Meter {req.meter_number}",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+        if req.idempotency_key:
+            MOCK_TRANSACTIONS[req.idempotency_key] = response_data
+
+        return response_data
+
+
+@router.get("/payments/billers")
+def list_billers():
+    return {
+        "success": True,
+        "simulated": True,
+        "billers": [b.model_dump() for b in CATALOG_BILLERS],
+    }
+
+
+@router.post("/payments/pay")
+def pay_biller(req: PaymentRequest):
+    with _STATE_LOCK:
+        if req.idempotency_key and req.idempotency_key in MOCK_TRANSACTIONS:
+            return MOCK_TRANSACTIONS[req.idempotency_key]
+
+        biller = next((b for b in CATALOG_BILLERS if b.id == req.biller_id), None)
+        if not biller:
+            raise HTTPException(status_code=404, detail="Unknown biller or merchant ID")
+
+        balances = _get_or_init_account_balance(req.account_id)
+        curr = req.currency.upper()
+        if balances.get(curr, 0.0) < req.amount:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient {curr} float balance. Available: {balances.get(curr, 0.0):.2f}",
+            )
+
+        balances[curr] = round(balances[curr] - req.amount, 2)
+        ref = f"HOT-PAY-{uuid.uuid4().hex[:8].upper()}"
+        receipt_code = f"RCPT-{uuid.uuid4().hex[:6].upper()}"
+
+        response_data = {
+            "success": True,
+            "simulated": True,
+            "reference": ref,
+            "biller_id": biller.id,
+            "biller_name": biller.name,
+            "account_reference": req.account_reference,
+            "amount": req.amount,
+            "currency": curr,
+            "receipt_code": receipt_code,
+            "new_balance": balances[curr],
+            "message": f"[DEMO] Paid {curr} {req.amount:.2f} to {biller.name} ({req.account_reference})",
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 

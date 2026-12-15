@@ -45,4 +45,21 @@ class SlidingWindowRateLimiter:
                         del self._buckets[k]
 
 
+from fastapi import Request
+from app.config import config
+
 rate_limiter = SlidingWindowRateLimiter()
+
+
+def get_client_ip(request: Request) -> str:
+    """
+    Resolve client IP safely. Only trusts X-Forwarded-For when TRUST_PROXY_HEADERS=true
+    (e.g. behind Render/Nginx), using the rightmost proxy-appended hop to resist header spoofing.
+    """
+    if config.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded:
+            hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if hops:
+                return hops[-1]
+    return request.client.host if request.client else "unknown"

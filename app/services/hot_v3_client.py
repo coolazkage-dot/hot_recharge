@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, Optional
 import httpx
 
 from app.config import config
+from app.models.payment import PaymentRequest, PaymentResponse
 from app.models.recharge import CarrierNetwork, RechargeRequest, RechargeResponse
 from app.models.stock import StockBalance
 from app.models.user import UserLogin, UserRegistration
@@ -348,6 +349,34 @@ class HotV3ApiClient:
             )
         except (ValueError, TypeError) as exc:
             raise HotApiAmbiguousError("Provider ZESA response could not be parsed.", payload=data) from exc
+
+    def pay_bill(self, req: PaymentRequest, biller_name: str = "") -> PaymentResponse:
+        payload = req.model_dump(mode="json") if self.simulated else {
+            "biller_id": req.biller_id,
+            "account_reference": req.account_reference,
+            "amount": req.amount,
+            "currency": req.currency,
+            "customer_phone": req.customer_phone,
+            "idempotency_key": req.idempotency_key,
+        }
+        data = self._request("POST", "/payments/pay", json=payload, retry_safe=bool(req.idempotency_key))
+        if not data.get("reference"):
+            raise HotApiAmbiguousError("Provider payment response had no reference.", payload=data)
+        try:
+            return PaymentResponse(
+                success=True,
+                reference=str(data["reference"]),
+                biller_id=data.get("biller_id", req.biller_id),
+                biller_name=data.get("biller_name") or biller_name or req.biller_id,
+                account_reference=data.get("account_reference", req.account_reference),
+                amount=float(data.get("amount", req.amount)),
+                currency=data.get("currency", req.currency),
+                receipt_code=data.get("receipt_code"),
+                message=data.get("message") or "Payment completed",
+                timestamp=data.get("timestamp") or self._now(),
+            )
+        except (ValueError, TypeError) as exc:
+            raise HotApiAmbiguousError("Provider payment response could not be parsed.", payload=data) from exc
 
     def check_transaction(self, idempotency_key: str) -> Dict[str, Any]:
         return self._request("GET", f"/transactions/check/{idempotency_key}")

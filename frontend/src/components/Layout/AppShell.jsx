@@ -2,11 +2,15 @@ import React, { useState, useEffect } from 'react';
 import Header from './Header';
 import BottomNav from './BottomNav';
 import GlassShatter from '../Effects/GlassShatter';
+import { useAuth } from '../../context/AuthContext';
 import { useFeedback } from '../../context/ToastContext';
+import { api } from '../../api/client';
 import { setConnectivity } from '../../api/recharge';
+import { syncDeviceOfflineQueue } from '../../services/offlineVault';
 
 export default function AppShell({ children }) {
   const [clock, setClock] = useState('09:41');
+  const { user } = useAuth();
   const { toast, showToast, shatterKey, wallpaperUri, isOnline, setIsOnline } = useFeedback();
 
   useEffect(() => {
@@ -24,11 +28,28 @@ export default function AppShell({ children }) {
   const handleToggleConnectivity = async () => {
     const next = !isOnline;
     setIsOnline(next);
-    try {
-      const res = await setConnectivity(next);
-      showToast(res.status || (next ? 'Online mode active' : 'Offline encrypted queue active'));
-    } catch {
-      showToast(next ? 'Online mode active' : 'Offline mode active');
+    if (next) {
+      let deviceSynced = 0;
+      try {
+        const dev = await syncDeviceOfflineQueue((p, b) => api.post(p, b));
+        deviceSynced = dev.synced || 0;
+      } catch {
+        // ignore
+      }
+      try {
+        const res = await setConnectivity(true);
+        const total = deviceSynced + (res.sync?.success || 0);
+        showToast(total > 0 ? `Online mode active. Synced ${total} queued item(s).` : (res.status || 'Online mode active'));
+      } catch {
+        showToast(deviceSynced > 0 ? `Synced ${deviceSynced} device item(s)` : 'Online mode active');
+      }
+    } else {
+      try {
+        await setConnectivity(false);
+      } catch {
+        // Offline locally even if server unreachable
+      }
+      showToast('Offline mode active. Transactions encrypted on-device.');
     }
   };
 
@@ -53,7 +74,13 @@ export default function AppShell({ children }) {
       <div className="sub-header-bar">
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <span className="sub-label">STATUS</span>
-          <span className="demo-pill" title="Simulated local provider mode">DEMO SANDBOX</span>
+          {user?.simulated_mode === false ? (
+            <span className="demo-pill" style={{ background: 'rgba(52,199,89,0.16)', color: 'var(--success)', borderColor: 'var(--success)' }}>
+              LIVE HOT v3
+            </span>
+          ) : (
+            <span className="demo-pill" title="Simulated local provider mode">DEMO SANDBOX</span>
+          )}
         </div>
         <button
           type="button"

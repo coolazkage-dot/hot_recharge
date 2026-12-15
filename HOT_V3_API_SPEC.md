@@ -64,6 +64,16 @@
 
 ---
 
-## 5. Deduplication & Idempotency
+## 5. Bill & Merchant Payments
+### `GET /api/v3/payments/billers`
+* **Response:** `{ "success": true, "billers": [ { "id": "city-harare", "name": "City of Harare Water & Rates", ... } ] }`
+
+### `POST /api/v3/payments/pay`
+* **Request:** `{ "biller_id": "city-harare", "account_reference": "104829301", "amount": 5.00, "currency": "USD", "customer_phone": "0771234567", "idempotency_key": "uuid" }`
+* **Response:** `{ "success": true, "reference": "HOT-PAY-9102", "biller_id": "city-harare", "biller_name": "City of Harare Water & Rates", "account_reference": "104829301", "amount": 5.00, "currency": "USD", "receipt_code": "RCPT-A1B2C3" }`
+
+---
+
+## 6. Deduplication & Idempotency
 ### `GET /api/v3/transactions/check/{idempotency_key}`
 * **Response:** `{ "exists": true, "status": "SUCCESS", "data": { ... } }`

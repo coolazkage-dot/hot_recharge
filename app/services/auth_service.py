@@ -39,27 +39,41 @@ def create_session_token(user_id: int, user_agent: str = "") -> str:
     return signer.sign(payload).decode("utf-8")
 
 
-def decode_session_token(token: str) -> Optional[tuple[int, Optional[str]]]:
+def decode_session_token(token: str) -> Optional[tuple[int, str]]:
     try:
         raw = signer.unsign(token, max_age=SESSION_MAX_AGE).decode("utf-8")
-        if raw.isdigit():
-            # Legacy integer token format fallback
-            return int(raw), None
         data = json.loads(raw)
-        return int(data["uid"]), data.get("jti")
-    except (BadSignature, SignatureExpired, ValueError, KeyError, json.JSONDecodeError):
+        uid = int(data["uid"])
+        jti = str(data["jti"])
+        if not jti:
+            return None
+        return uid, jti
+    except (BadSignature, SignatureExpired, ValueError, KeyError, TypeError, json.JSONDecodeError):
         return None
 
 
+def extract_request_token(request: Request) -> Optional[str]:
+    """Extract session token from Authorization: Bearer header (explicit/mobile) or HTTP-only cookie (web)."""
+    auth_header = request.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        bearer = auth_header[7:].strip()
+        if bearer:
+            return bearer
+    cookie_token = request.cookies.get("hot_session")
+    if cookie_token:
+        return cookie_token
+    return None
+
+
 def get_current_user(request: Request) -> Optional[dict]:
-    token = request.cookies.get("hot_session")
+    token = extract_request_token(request)
     if not token:
         return None
     parsed = decode_session_token(token)
     if parsed is None:
         return None
     user_id, jti = parsed
-    if jti is not None and not storage_service.is_session_valid(jti, user_id):
+    if not storage_service.is_session_valid(jti, user_id):
         return None
     user = storage_service.get_user_by_id(user_id)
     if not user or not user.get("is_active", 1):
@@ -69,11 +83,11 @@ def get_current_user(request: Request) -> Optional[dict]:
 
 
 def revoke_request_session(request: Request) -> None:
-    token = request.cookies.get("hot_session")
+    token = extract_request_token(request)
     if not token:
         return
     parsed = decode_session_token(token)
-    if parsed and parsed[1]:
+    if parsed:
         storage_service.revoke_session(parsed[1])
 
 

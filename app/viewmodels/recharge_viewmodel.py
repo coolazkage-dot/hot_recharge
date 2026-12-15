@@ -8,6 +8,7 @@ import re
 from typing import Any, Dict, List, Optional
 import uuid
 
+from app.config import config
 from app.models.recharge import (
     CATALOG_BUNDLES,
     BundleOption,
@@ -71,7 +72,9 @@ class RechargeViewModel:
     ) -> Dict[str, Any]:
         clean_phone = self.phone_number.strip().replace(" ", "").replace("-", "")
         if not ZW_PHONE_RE.match(clean_phone):
-            self.error_message = "Enter a valid Zimbabwe mobile number (077, 078, 071, or 073)."
+            self.error_message = (
+                "Enter a valid Zimbabwe number (077, 078, 071, 073, or TelOne 024/029/08677)."
+            )
             return {"success": False, "error": self.error_message}
 
         currency = self.selected_currency.strip().upper()
@@ -132,7 +135,7 @@ class RechargeViewModel:
         self.ussd_fallback_code = self.bridge.generate_recharge_ussd(network, clean_phone, amount)
         self.sms_fallback_info = self.bridge.generate_recharge_sms(network, clean_phone, amount, currency)
 
-        account_id = f"USER-{user_id}" if user_id is not None else "HOT-123456789"
+        account_id = f"USER-{user_id}" if user_id is not None else config.ACCOUNT_ID
         req = RechargeRequest(
             phone_number=clean_phone,
             amount=amount,
@@ -151,7 +154,7 @@ class RechargeViewModel:
                 self.queue_service.enqueue_recharge(req, tx)
                 self.last_result = {
                     "success": True,
-                    "simulated": True,
+                    "simulated": self.client.is_simulated,
                     "offline_queued": True,
                     "reference": tx.id,
                     "message": "Offline mode: Transaction encrypted (AES-256-GCM) and queued for sync.",
@@ -259,7 +262,7 @@ class RechargeViewModel:
         ussd_code = self.bridge.generate_recharge_ussd(bundle.network, clean_phone, amount)
         sms_info = self.bridge.generate_recharge_sms(bundle.network, clean_phone, amount, currency)
 
-        account_id = f"USER-{user_id}" if user_id is not None else "HOT-123456789"
+        account_id = f"USER-{user_id}" if user_id is not None else config.ACCOUNT_ID
         req = RechargeRequest(
             phone_number=clean_phone,
             amount=amount,
@@ -279,7 +282,7 @@ class RechargeViewModel:
                 self.queue_service.enqueue_recharge(req, tx)
                 return {
                     "success": True,
-                    "simulated": True,
+                    "simulated": self.client.is_simulated,
                     "offline_queued": True,
                     "reference": tx.id,
                     "message": f"Offline: {bundle.title} encrypted & queued for sync.",

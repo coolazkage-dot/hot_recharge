@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { login } from '../api/auth';
+import { login, getAppMeta } from '../api/auth';
+import { APP_IDENTIFIER, getApiBaseUrl, isStandaloneMobile, setCustomApiBaseUrl } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 
@@ -8,12 +9,34 @@ export default function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [appIdentifier, setAppIdentifier] = useState(APP_IDENTIFIER);
+  const [serverUrl, setServerUrl] = useState(() => getApiBaseUrl());
+  const [showServerConfig, setShowServerConfig] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const { checkAuth } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    getAppMeta()
+      .then((m) => {
+        if (m?.app_identifier) setAppIdentifier(m.app_identifier);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSaveServerUrl = () => {
+    try {
+      const saved = setCustomApiBaseUrl(serverUrl);
+      setServerUrl(saved);
+      setError('');
+      setShowServerConfig(false);
+    } catch (err) {
+      setError(err.message);
+    }
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -52,17 +75,19 @@ export default function Login() {
       <header className="app-header" style={{ padding: '10px 18px' }}>
         <div className="brand-badge">
           <span className="brand-logo">HOT</span>
-          <span className="app-id-tag">HOT-123456789-1.0</span>
+          <span className="app-id-tag">{appIdentifier}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <a
-            href="/login"
-            className="theme-toggle-btn"
-            style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
-            title="Switch to Classic Mobile Shell"
-          >
-            Classic
-          </a>
+          {!isStandaloneMobile && (
+            <a
+              href="/login"
+              className="theme-toggle-btn"
+              style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
+              title="Switch to Classic Mobile Shell"
+            >
+              Classic
+            </a>
+          )}
           <button
             type="button"
             className="theme-toggle-btn"
@@ -133,6 +158,32 @@ export default function Login() {
           <div className="auth-link-row">
             New user? <Link to="/register" className="auth-link">Create account →</Link>
           </div>
+          {isStandaloneMobile && (
+            <div style={{ marginTop: '12px', textAlign: 'center' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ fontSize: '11px', padding: '4px 10px' }}
+                onClick={() => setShowServerConfig((v) => !v)}
+              >
+                ⚙️ {serverUrl ? 'Backend Server Configured' : 'Configure Backend Server URL'}
+              </button>
+              {showServerConfig && (
+                <div style={{ marginTop: '8px', display: 'flex', gap: '6px' }}>
+                  <input
+                    type="url"
+                    className="text-input"
+                    placeholder="https://your-app.onrender.com"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                  />
+                  <button type="button" className="btn-secondary" onClick={handleSaveServerUrl}>
+                    Save
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </main>
     </div>

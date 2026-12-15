@@ -18,6 +18,12 @@ export const purchaseZesa = (meter_number, amount, currency = 'USD', idempotency
   api.post('/api/app/zesa/purchase', { meter_number, amount, currency, idempotency_key });
 
 export const getSavedMeters = () => api.get('/api/app/zesa/saved-meters');
+
+export const getBillers = () => api.get('/api/app/payments/billers');
+
+export const makePayment = (biller_id, account_reference, amount, currency = 'USD', idempotency_key = undefined) =>
+  api.post('/api/app/payments/pay', { biller_id, account_reference, amount, currency, idempotency_key });
+
 export const getTransactions = () => api.get('/api/app/transactions');
 export const setConnectivity = (online) => api.post(`/api/app/connectivity?online=${online ? 'true' : 'false'}`, {});
 export const syncOfflineQueue = () => api.post('/api/app/offline/sync', {});

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { register } from '../api/auth';
+import { register, getAppMeta } from '../api/auth';
+import { APP_IDENTIFIER, isStandaloneMobile } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 
@@ -8,15 +9,25 @@ export default function Register() {
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [appIdentifier, setAppIdentifier] = useState(APP_IDENTIFIER);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   const { checkAuth } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    getAppMeta()
+      .then((m) => {
+        if (m?.app_identifier) setAppIdentifier(m.app_identifier);
+      })
+      .catch(() => {});
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -53,6 +64,7 @@ export default function Register() {
         full_name: fullName.trim(),
         username: username.trim(),
         email: email.trim(),
+        ...(phoneNumber.trim() ? { phone_number: phoneNumber.trim() } : {}),
         password,
         confirm_password: confirmPassword,
       });
@@ -82,16 +94,18 @@ export default function Register() {
       <header className="app-header" style={{ padding: '10px 18px' }}>
         <div className="brand-badge">
           <span className="brand-logo">HOT</span>
-          <span className="app-id-tag">HOT-123456789-1.0</span>
+          <span className="app-id-tag">{appIdentifier}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <a
-            href="/register"
-            className="theme-toggle-btn"
-            style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
-          >
-            Classic
-          </a>
+          {!isStandaloneMobile && (
+            <a
+              href="/register"
+              className="theme-toggle-btn"
+              style={{ textDecoration: 'none', fontSize: '10px', width: 'auto', padding: '0 8px' }}
+            >
+              Classic
+            </a>
+          )}
           <button
             type="button"
             className="theme-toggle-btn"
@@ -153,6 +167,18 @@ export default function Register() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 autoComplete="email"
+              />
+            </div>
+
+            <div className="input-group">
+              <label className="input-label">Mobile Number (Optional — for P2P)</label>
+              <input
+                type="tel"
+                className="text-input"
+                placeholder="e.g. 0771234567"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
+                autoComplete="tel"
               />
             </div>
 

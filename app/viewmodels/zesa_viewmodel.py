@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 import uuid
 
 
+from app.config import config
 from app.models.transaction import TransactionCategory, TransactionRecord, TransactionStatus
 from app.models.zesa import (
     ZesaCustomerLookup,
@@ -136,7 +137,7 @@ class ZesaViewModel:
         ussd = self.bridge.generate_zesa_ussd(meter_clean, amount)
         sms = self.bridge.generate_zesa_sms(meter_clean, amount, currency)
 
-        account_id = f"USER-{user_id}" if user_id is not None else "HOT-123456789"
+        account_id = f"USER-{user_id}" if user_id is not None else config.ACCOUNT_ID
         req = ZesaPurchaseRequest(
             meter_number=meter_clean,
             amount=amount,
@@ -155,7 +156,7 @@ class ZesaViewModel:
                 self.queue_service.enqueue_zesa(req, tx)
                 return {
                     "success": True,
-                    "simulated": True,
+                    "simulated": self.client.is_simulated,
                     "offline_queued": True,
                     "reference": tx.id,
                     "message": "Offline mode: ZESA request encrypted (AES-256-GCM) and queued.",

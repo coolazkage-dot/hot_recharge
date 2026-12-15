@@ -20,12 +20,13 @@ from app.models.recharge import CATALOG_BUNDLES
 from app.services.auth_service import get_current_user, require_auth
 from app.services.blockchain_service import blockchain_service
 from app.services.offline_queue_service import offline_queue_service
-from app.services.rate_limiter import rate_limiter
+from app.services.rate_limiter import get_client_ip, rate_limiter
 from app.services.reconciliation_service import reconciliation_service
 from app.services.storage_service import storage_service, to_money_decimal
 from app.viewmodels import (
     DashboardViewModel,
     HistoryViewModel,
+    PaymentViewModel,
     RechargeViewModel,
     TokenWalletViewModel,
     WallpaperViewModel,
@@ -51,36 +52,19 @@ def _set_user_online(user_id: int, online: bool) -> None:
         _USER_ONLINE_STATE[user_id] = online
 
 
-def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
-
-
-# ---------------------------------------------------------------------------
-# Strict Request Schemas (mass-assignment & type protection)
-# ---------------------------------------------------------------------------
-
-class AirtimeRechargePayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    phone_number: str = Field(..., min_length=9, max_length=20)
-    amount: float = Field(..., gt=0)
-    currency: str = Field(default="USD", pattern="^(USD|ZWG|usd|zwg)$")
-    idempotency_key: Optional[str] = Field(default=None, max_length=64)
-
-
-class BundleRechargePayload(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    phone_number: str = Field(..., min_length=9, max_length=20)
-    bundle_id: str = Field(..., min_length=2, max_length=64)
-    currency: str = Field(default="USD", pattern="^(USD|ZWG|usd|zwg)$")
-    idempotency_key: Optional[str] = Field(default=None, max_length=64)
-
-
 class ZesaPurchasePayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     meter_number: str = Field(..., min_length=11, max_length=11)
+    amount: float = Field(..., gt=0)
+    currency: str = Field(default="USD", pattern="^(USD|ZWG|usd|zwg)$")
+    customer_phone: Optional[str] = Field(default="0771234567", max_length=20)
+    idempotency_key: Optional[str] = Field(default=None, max_length=64)
+
+
+class PaymentPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    biller_id: str = Field(..., min_length=2, max_length=64)
+    account_reference: str = Field(..., min_length=3, max_length=64)
     amount: float = Field(..., gt=0)
     currency: str = Field(default="USD", pattern="^(USD|ZWG|usd|zwg)$")
     customer_phone: Optional[str] = Field(default="0771234567", max_length=20)
@@ -175,7 +159,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     <div class="sub-header-bar">
       <div style="display:flex; align-items:center; gap:6px;">
         <span class="sub-label">STATUS</span>
-        <span class="demo-pill" title="Simulated local provider mode">DEMO SANDBOX</span>
+        """ + ('<span class="demo-pill" title="Simulated local provider mode">DEMO SANDBOX</span>' if config.SIMULATED_PROVIDER_MODE else '<span class="demo-pill" style="background:rgba(52,199,89,0.16); color:var(--success); border-color:var(--success);">LIVE HOT v3</span>') + """
       </div>
       <div id="offline-toggle" class="offline-pill online" role="button" tabindex="0" title="Click to toggle Online / Offline Encrypted Queue &amp; USSD/SMS fallback">
         <span class="dot"></span> Online (HOT v3)
@@ -296,6 +280,32 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           </button>
 
           <div id="zesa-result"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2B: BILL & MERCHANT PAYMENTS -->
+      <div id="payments-tab" class="tab-pane">
+        <div class="card-section">
+          <div class="section-title">
+            <span>💸 Bill &amp; Merchant Payments</span>
+            <span style="color:var(--secondary); font-size:11px;">HOT Pay</span>
+          </div>
+          <div class="input-group">
+            <label class="input-label" for="payment-biller-select">Biller / Merchant</label>
+            <select id="payment-biller-select" class="text-input"></select>
+          </div>
+          <div class="input-group">
+            <label class="input-label" for="payment-account-input">Account / Policy / Till Number</label>
+            <input type="text" id="payment-account-input" class="text-input" placeholder="e.g. 104829301" value="104829301">
+          </div>
+          <div class="input-group">
+            <label class="input-label" for="payment-amount-input">Payment Amount</label>
+            <input type="number" id="payment-amount-input" class="text-input" value="5.00" step="0.5" min="0.5">
+          </div>
+          <button id="btn-submit-payment" class="btn-primary" onclick="submitBillPayment()">
+            💸 Make Payment
+          </button>
+          <div id="payment-result"></div>
         </div>
       </div>
 
@@ -463,6 +473,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <span class="nav-icon">⚡</span>
         <span>ZESA</span>
       </div>
+      <div class="nav-item" data-tab="payments-tab">
+        <span class="nav-icon">💸</span>
+        <span>Pay</span>
+      </div>
       <div class="nav-item" data-tab="wallet-tab">
         <span class="nav-icon">💼</span>
         <span>Wallet</span>
@@ -531,6 +545,15 @@ def index(request: Request):
 # Protected App APIs (All strictly authenticated & user-scoped)
 # ---------------------------------------------------------------------------
 
+@router.get("/api/app/meta")
+def get_app_meta():
+    return {
+        "app_identifier": config.APP_IDENTIFIER,
+        "app_name": config.APP_NAME,
+        "simulated_mode": config.SIMULATED_PROVIDER_MODE,
+    }
+
+
 @router.get("/api/app/balances")
 def get_balances(request: Request):
     user = require_auth(request)
@@ -580,7 +603,7 @@ def list_bundles(request: Request):
 
 @router.post("/api/app/recharge/airtime")
 def recharge_airtime(payload: AirtimeRechargePayload, request: Request, user: dict = Depends(require_auth)):
-    ip = _client_ip(request)
+    ip = get_client_ip(request)
     allowed, retry_after = rate_limiter.check_and_record(f"recharge:{user['id']}", 30, 60)
     if not allowed:
         return JSONResponse(
@@ -627,6 +650,13 @@ def recharge_airtime(payload: AirtimeRechargePayload, request: Request, user: di
 
 @router.post("/api/app/recharge/bundle")
 def recharge_bundle(payload: BundleRechargePayload, request: Request, user: dict = Depends(require_auth)):
+    allowed, retry_after = rate_limiter.check_and_record(f"bundle:{user['id']}", 30, 60)
+    if not allowed:
+        return JSONResponse(
+            {"success": False, "error": f"Rate limit exceeded. Wait {retry_after}s."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
     bundle = next((b for b in CATALOG_BUNDLES if b.id == payload.bundle_id), None)
     if not bundle:
         return JSONResponse({"success": False, "error": "Invalid bundle_id selected."}, status_code=400)
@@ -669,12 +699,19 @@ def zesa_lookup(meter_number: str, request: Request):
     vm = ZesaViewModel()
     lookup = vm.lookup_meter(meter_number)
     if lookup:
-        return {"success": True, "simulated": True, **lookup.model_dump()}
+        return {"success": True, "simulated": config.SIMULATED_PROVIDER_MODE, **lookup.model_dump()}
     return JSONResponse({"success": False, "error": vm.error_message or "Lookup failed."}, status_code=400)
 
 
 @router.post("/api/app/zesa/purchase")
 def zesa_purchase(payload: ZesaPurchasePayload, request: Request, user: dict = Depends(require_auth)):
+    allowed, retry_after = rate_limiter.check_and_record(f"zesa:{user['id']}", 30, 60)
+    if not allowed:
+        return JSONResponse(
+            {"success": False, "error": f"Rate limit exceeded. Wait {retry_after}s."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
     if not METER_RE.match(payload.meter_number):
         return JSONResponse({"success": False, "error": "ZESA meter must be exactly 11 digits."}, status_code=400)
 
@@ -707,7 +744,68 @@ def zesa_purchase(payload: ZesaPurchasePayload, request: Request, user: dict = D
                 "ZESA_PURCHASE",
                 user_id=user["id"],
                 details={"reference": tx_ref, "amount": payload.amount, "currency": payload.currency.upper()},
-                ip_address=_client_ip(request),
+                ip_address=get_client_ip(request),
+            )
+        except Exception:
+            pass
+    if not res.get("success"):
+        return JSONResponse(res, status_code=400)
+    return res
+
+
+@router.get("/api/app/payments/billers")
+def list_payment_billers(request: Request):
+    require_auth(request)
+    vm = PaymentViewModel()
+    return [b.model_dump() for b in vm.get_billers()]
+
+
+@router.post("/api/app/payments/pay")
+def make_payment(payload: PaymentPayload, request: Request, user: dict = Depends(require_auth)):
+    allowed, retry_after = rate_limiter.check_and_record(f"payment:{user['id']}", 30, 60)
+    if not allowed:
+        return JSONResponse(
+            {"success": False, "error": f"Rate limit exceeded. Wait {retry_after}s."},
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    vm = PaymentViewModel()
+    vm.biller_id = payload.biller_id
+    vm.account_reference = payload.account_reference
+    vm.amount = payload.amount
+    vm.currency = payload.currency.upper()
+    if payload.customer_phone:
+        vm.customer_phone = payload.customer_phone
+
+    is_online = _get_user_online(user["id"])
+    res = vm.execute_payment(
+        is_online=is_online,
+        user_id=user["id"],
+        idempotency_key=payload.idempotency_key,
+    )
+
+    if res.get("success") and not res.get("offline_queued") and not res.get("duplicate_prevented") and not res.get("pending"):
+        try:
+            tx_ref = res.get("reference", f"HOT-PAY-{uuid.uuid4().hex[:8].upper()}")
+            blockchain_service.add_transaction_block(
+                transaction_id=tx_ref,
+                tx_type="PAYMENT",
+                recipient=payload.account_reference,
+                amount=payload.amount,
+                currency=payload.currency.upper(),
+                user_id=user["id"],
+            )
+            storage_service.log_audit(
+                "BILL_PAYMENT",
+                user_id=user["id"],
+                details={
+                    "reference": tx_ref,
+                    "biller_id": payload.biller_id,
+                    "amount": payload.amount,
+                    "currency": payload.currency.upper(),
+                },
+                ip_address=get_client_ip(request),
             )
         except Exception:
             pass
@@ -781,7 +879,7 @@ def deposit_user_wallet(payload: WalletDepositPayload, request: Request, user: d
         "DEMO_WALLET_DEPOSIT",
         user_id=user["id"],
         details={"amount": float(dec_amt), "currency": curr},
-        ip_address=_client_ip(request),
+        ip_address=get_client_ip(request),
     )
     return {
         "success": True,
@@ -812,7 +910,7 @@ def redeem_recharge_code(payload: RedeemCodePayload, request: Request, user: dic
         "VOUCHER_REDEEMED",
         user_id=user["id"],
         details={"code": result["code"], "amount": result["amount"], "currency": result["currency"]},
-        ip_address=_client_ip(request),
+        ip_address=get_client_ip(request),
     )
     return result
 
@@ -857,7 +955,7 @@ def create_virtual_card(payload: CreateCardPayload, request: Request, user: dict
         "VIRTUAL_CARD_CREATED",
         user_id=user["id"],
         details={"card_id": card["id"]},
-        ip_address=_client_ip(request),
+        ip_address=get_client_ip(request),
     )
     return {
         "success": True,
@@ -885,7 +983,7 @@ def toggle_virtual_card_status(card_id: str, request: Request):
         "VIRTUAL_CARD_STATUS_TOGGLED",
         user_id=user["id"],
         details={"card_id": card_id, "status": new_status},
-        ip_address=_client_ip(request),
+        ip_address=get_client_ip(request),
     )
     return {"success": True, "card_id": card_id, "status": new_status}
 
@@ -907,7 +1005,7 @@ def verify_card_pin(card_id: str, payload: PinPayload, request: Request, user: d
             severity="WARNING",
             user_id=user["id"],
             details={"card_id": card_id},
-            ip_address=_client_ip(request),
+            ip_address=get_client_ip(request),
         )
         return JSONResponse({"success": False, "error": err_msg or "Invalid PIN"}, status_code=401)
 
@@ -915,7 +1013,7 @@ def verify_card_pin(card_id: str, payload: PinPayload, request: Request, user: d
         "CARD_DETAILS_UNLOCKED",
         user_id=user["id"],
         details={"card_id": card_id},
-        ip_address=_client_ip(request),
+        ip_address=get_client_ip(request),
     )
     return {"success": True, **details}
 
@@ -939,7 +1037,7 @@ def update_biometric_preference(payload: BiometricPayload, request: Request, use
         "BIOMETRIC_PREF_UPDATED",
         user_id=user["id"],
         details={"enabled": payload.enabled},
-        ip_address=_client_ip(request),
+        ip_address=get_client_ip(request),
     )
     return {"success": True, "biometric_enabled": payload.enabled}
 
@@ -971,7 +1069,7 @@ def set_security_pin(payload: SetPinPayload, request: Request, user: dict = Depe
                 "APP_PIN_CHANGE_DENIED",
                 severity="WARNING",
                 user_id=user["id"],
-                ip_address=_client_ip(request),
+                ip_address=get_client_ip(request),
             )
             return JSONResponse({"detail": err_msg or "Incorrect current PIN."}, status_code=401)
 
@@ -979,7 +1077,7 @@ def set_security_pin(payload: SetPinPayload, request: Request, user: dict = Depe
     storage_service.log_audit(
         "APP_PIN_UPDATED" if has_existing_pin else "APP_PIN_SET",
         user_id=user["id"],
-        ip_address=_client_ip(request),
+        ip_address=get_client_ip(request),
     )
     return {
         "success": True,
@@ -1012,11 +1110,11 @@ def verify_security_pin(payload: PinPayload, request: Request, user: dict = Depe
             "APP_PIN_VERIFY_FAILED",
             severity="WARNING",
             user_id=user["id"],
-            ip_address=_client_ip(request),
+            ip_address=get_client_ip(request),
         )
         return JSONResponse({"success": False, "detail": err_msg or "Incorrect PIN."}, status_code=401)
 
-    storage_service.log_audit("APP_PIN_VERIFIED", user_id=user["id"], ip_address=_client_ip(request))
+    storage_service.log_audit("APP_PIN_VERIFIED", user_id=user["id"], ip_address=get_client_ip(request))
     return {"success": True, "message": "PIN verified."}
 
 

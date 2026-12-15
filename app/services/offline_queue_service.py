@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from app.models.offline_queue import EncryptedQueueItem
+from app.models.payment import PaymentRequest
 from app.models.recharge import RechargeRequest
 from app.models.transaction import TransactionRecord, TransactionStatus
 from app.models.zesa import ZesaPurchaseRequest
@@ -44,6 +45,27 @@ class OfflineQueueService:
         self.storage.save_transaction(tx)
         return queue_item
 
+    def enqueue_payment(self, req: PaymentRequest, tx: TransactionRecord) -> EncryptedQueueItem:
+        """Encrypts and queues a bill/merchant payment transaction"""
+        payload = req.model_dump()
+        cipher_b64, iv_b64, tag_b64 = self.crypto.encrypt_payload(payload)
+
+        queue_item = EncryptedQueueItem(
+            user_id=tx.user_id,
+            transaction_id=tx.id,
+            idempotency_key=req.idempotency_key or tx.idempotency_key,
+            action_type="PAYMENT",
+            encrypted_payload=cipher_b64,
+            iv=iv_b64,
+            tag=tag_b64,
+        )
+        self.storage.enqueue_offline_item(queue_item)
+
+        tx.status = TransactionStatus.OFFLINE_QUEUED
+        tx.is_offline = True
+        self.storage.save_transaction(tx)
+        return queue_item
+
     def enqueue_zesa(self, req: ZesaPurchaseRequest, tx: TransactionRecord) -> EncryptedQueueItem:
         """Encrypts and queues a ZESA electricity purchase transaction"""
         payload = req.model_dump()
@@ -54,6 +76,27 @@ class OfflineQueueService:
             transaction_id=tx.id,
             idempotency_key=req.idempotency_key or tx.idempotency_key,
             action_type="ZESA",
+            encrypted_payload=cipher_b64,
+            iv=iv_b64,
+            tag=tag_b64,
+        )
+        self.storage.enqueue_offline_item(queue_item)
+
+        tx.status = TransactionStatus.OFFLINE_QUEUED
+        tx.is_offline = True
+        self.storage.save_transaction(tx)
+        return queue_item
+
+    def enqueue_payment(self, req: PaymentRequest, tx: TransactionRecord) -> EncryptedQueueItem:
+        """Encrypts and queues a bill/merchant payment transaction"""
+        payload = req.model_dump()
+        cipher_b64, iv_b64, tag_b64 = self.crypto.encrypt_payload(payload)
+
+        queue_item = EncryptedQueueItem(
+            user_id=tx.user_id,
+            transaction_id=tx.id,
+            idempotency_key=req.idempotency_key or tx.idempotency_key,
+            action_type="PAYMENT",
             encrypted_payload=cipher_b64,
             iv=iv_b64,
             tag=tag_b64,
@@ -123,6 +166,11 @@ class OfflineQueueService:
                         res = self.client.purchase_zesa_token(req)
                         self._resolve_success(item, res.model_dump())
                         success_count += 1
+                    elif item.action_type == "PAYMENT":
+                        req = PaymentRequest(**decrypted)
+                        res = self.client.pay_bill(req)
+                        self._resolve_success(item, res.model_dump())
+                        success_count += 1
                 except HotApiAmbiguousError as exc:
                     # Provider may have processed it: keep the debit, hand over to reconciliation.
                     # Replaying would debit the wallet a second time.
@@ -153,7 +201,7 @@ class OfflineQueueService:
 
         tx = self.storage.get_transaction_by_idempotency(item.idempotency_key)
         if tx:
-            token_or_pin = data.get("token") or data.get("pin")
+            token_or_pin = data.get("token") or data.get("pin") or data.get("receipt_code")
             ref = data.get("reference", "HOT-SYNCED")
             tx.mark_success(ref=ref, token_or_pin=token_or_pin)
             self.storage.save_transaction(tx)

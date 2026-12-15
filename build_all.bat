@@ -10,13 +10,16 @@ if "%APP_IDENTIFIER%"=="" (
 if not "%APP_ID:~0,4%"=="HOT-" (
     set "APP_ID=HOT-%APP_ID%-1.0"
 )
+set "VITE_APP_IDENTIFIER=%APP_ID%"
 
 echo ============================================================
 echo  Building HOT Recharge Web, Mobile ^& Android APK (%APP_ID%)
+if not "%VITE_API_BASE_URL%"=="" echo  Mobile API Base URL: %VITE_API_BASE_URL%
 echo ============================================================
 
 pushd "%ROOT_DIR%frontend"
 call npm.cmd install || exit /b 1
+call npm.cmd run lint || exit /b 1
 call npm.cmd run build || exit /b 1
 call npm.cmd run build -- --mode mobile || exit /b 1
 call npx.cmd cap sync android || exit /b 1

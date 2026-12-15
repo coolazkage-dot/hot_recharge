@@ -3,7 +3,10 @@ import { NavLink } from 'react-router-dom';
 
 const NAV_ITEMS = [
   { path: '/', icon: '📱', label: 'Recharge' },
+  { path: '/send', icon: '📤', label: 'Send' },
+  { path: '/receive', icon: '📥', label: 'Receive' },
   { path: '/zesa', icon: '⚡', label: 'ZESA' },
+  { path: '/payments', icon: '💸', label: 'Pay' },
   { path: '/wallet', icon: '💼', label: 'Wallet' },
   { path: '/cards', icon: '💳', label: 'Cards' },
   { path: '/security', icon: '🔐', label: 'Security' },

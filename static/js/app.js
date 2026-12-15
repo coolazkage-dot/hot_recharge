@@ -26,6 +26,7 @@ document.addEventListener("DOMContentLoaded", () => {
   setupOfflineToggle();
   fetchBalances();
   loadBundles();
+  loadBillers();
   loadTransactions();
   loadSavedMeters();
   loadVirtualCards();
@@ -1211,6 +1212,78 @@ function triggerGlassShatter() {
     overlay.classList.remove("active");
     overlay.innerHTML = "";
   }, 900);
+}
+
+// ---------------- Bill & Merchant Payments ----------------
+async function loadBillers() {
+  const sel = document.getElementById("payment-biller-select");
+  if (!sel) return;
+  try {
+    const res = await secureFetch("/api/app/payments/billers");
+    if (!res || !res.ok) return;
+    const billers = await res.json();
+    sel.innerHTML = billers
+      .map((b) => `<option value="${escapeHtml(b.id)}" data-sample="${escapeHtml(b.sample_account)}">${escapeHtml(b.name)} (${escapeHtml(b.category)})</option>`)
+      .join("");
+    sel.addEventListener("change", () => {
+      const opt = sel.options[sel.selectedIndex];
+      const acctInput = document.getElementById("payment-account-input");
+      if (opt && acctInput && opt.dataset.sample) {
+        acctInput.placeholder = `e.g. ${opt.dataset.sample}`;
+      }
+    });
+  } catch (e) {}
+}
+
+async function submitBillPayment() {
+  const sel = document.getElementById("payment-biller-select");
+  const acctInput = document.getElementById("payment-account-input");
+  const amtInput = document.getElementById("payment-amount-input");
+  const resultEl = document.getElementById("payment-result");
+  const btn = document.getElementById("btn-submit-payment");
+  if (!sel || !acctInput || !amtInput || !resultEl) return;
+
+  const biller_id = sel.value;
+  const account_reference = acctInput.value.trim();
+  const amount = parseFloat(amtInput.value);
+  if (!biller_id || account_reference.length < 3 || !amount || amount <= 0) {
+    showToast("Enter valid biller, account reference, and positive amount");
+    return;
+  }
+
+  if (btn) btn.disabled = true;
+  try {
+    const idem = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : undefined;
+    const res = await secureFetch("/api/app/payments/pay", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        biller_id,
+        account_reference,
+        amount,
+        currency: currentCurrency,
+        idempotency_key: idem,
+      }),
+    });
+    const data = res ? await res.json() : {};
+    if (data.success) {
+      resultEl.innerHTML = `
+        <div class="result-card success" style="margin-top:10px;">
+          <div style="font-weight:700; color:var(--success);">${data.offline_queued ? "🔒 Offline Encrypted &amp; Queued" : "✓ Payment Successful"}</div>
+          <div style="font-size:12px; margin-top:4px;">${escapeHtml(data.message)}</div>
+          ${data.receipt_code ? `<div style="font-family:monospace; font-size:13px; margin-top:6px;">Receipt: ${escapeHtml(data.receipt_code)}</div>` : ""}
+        </div>`;
+      triggerGlassShatter();
+      fetchBalances();
+      loadTransactions();
+    } else {
+      resultEl.innerHTML = `<div class="result-card error" style="margin-top:10px;">✕ ${escapeHtml(data.error || data.detail || "Payment failed")}</div>`;
+    }
+  } catch (err) {
+    resultEl.innerHTML = `<div class="result-card error" style="margin-top:10px;">✕ Network error</div>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function showToast(msg) {

@@ -25,6 +25,7 @@ from app.models.transaction import (
     TransactionRecord,
 )
 from app.models.offline_queue import EncryptedQueueItem
+from app.models.payment import BillerOption, CATALOG_BILLERS, PaymentRequest, PaymentResponse
 
 __all__ = [
     "UserRegistration",
@@ -46,4 +47,8 @@ __all__ = [
     "TransactionCategory",
     "TransactionRecord",
     "EncryptedQueueItem",
+    "BillerOption",
+    "CATALOG_BILLERS",
+    "PaymentRequest",
+    "PaymentResponse",
 ]

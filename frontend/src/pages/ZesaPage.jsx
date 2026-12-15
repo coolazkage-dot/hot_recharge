@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import AppShell from '../components/Layout/AppShell';
 import { lookupZesaMeter, purchaseZesa, getSavedMeters } from '../api/recharge';
+import { useAuth } from '../context/AuthContext';
 import { useFeedback } from '../context/ToastContext';
+import { enqueueDeviceOfflineTx } from '../services/offlineVault';
 
 export default function ZesaPage() {
   const [meter, setMeter] = useState('04123456789');
@@ -13,7 +15,8 @@ export default function ZesaPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const { showToast, triggerGlassShatter } = useFeedback();
+  const { user } = useAuth();
+  const { showToast, triggerGlassShatter, isOnline } = useFeedback();
 
   const loadSaved = useCallback(async () => {
     try {
@@ -59,10 +62,21 @@ export default function ZesaPage() {
       return;
     }
 
+    const idem = window.crypto?.randomUUID ? window.crypto.randomUUID() : undefined;
+    const payload = { meter_number: meter, amount: amt, currency, idempotency_key: idem };
+
     setLoading(true);
     setResult(null);
     try {
-      const idem = window.crypto?.randomUUID ? window.crypto.randomUUID() : undefined;
+      if (!isOnline) {
+        const queued = await enqueueDeviceOfflineTx('ZESA', '/api/app/zesa/purchase', payload, {
+          target: meter,
+          label: `ZESA Meter ${meter}`,
+        });
+        setResult(queued);
+        return;
+      }
+
       const res = await purchaseZesa(meter, amt, currency, idem);
       if (res.success) {
         setResult(res);
@@ -74,7 +88,15 @@ export default function ZesaPage() {
         setErrorMsg(res.error || res.detail || 'Purchase failed');
       }
     } catch (err) {
-      setErrorMsg(err.message || 'Purchase failed');
+      if (err?.isOffline) {
+        const queued = await enqueueDeviceOfflineTx('ZESA', '/api/app/zesa/purchase', payload, {
+          target: meter,
+          label: `ZESA Meter ${meter}`,
+        });
+        setResult(queued);
+      } else {
+        setErrorMsg(err.message || 'Purchase failed');
+      }
     } finally {
       setLoading(false);
     }
@@ -208,8 +230,22 @@ export default function ZesaPage() {
             <div style={{ fontSize: '12px', marginTop: '4px' }}>{result.message}</div>
             {(result.ussd_code || result.sms_info) && (
               <div className="ussd-fallback-box">
-                {result.ussd_code && <div><strong>USSD:</strong> <code>{result.ussd_code}</code></div>}
-                {result.sms_info && <div style={{ marginTop: '4px' }}><strong>SMS ({result.sms_info.recipient}):</strong> <code>{result.sms_info.body}</code></div>}
+                {result.ussd_code && (
+                  <div>
+                    <strong>USSD:</strong>{' '}
+                    <a href={`tel:${encodeURIComponent(result.ussd_code)}`} style={{ color: 'var(--secondary)', fontWeight: '700' }}>
+                      {result.ussd_code}
+                    </a>
+                  </div>
+                )}
+                {result.sms_info && (
+                  <div style={{ marginTop: '4px' }}>
+                    <strong>SMS ({result.sms_info.recipient}):</strong>{' '}
+                    <a href={result.sms_info.sms_uri} style={{ color: 'var(--secondary)', fontWeight: '700' }}>
+                      {result.sms_info.body}
+                    </a>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -225,7 +261,9 @@ export default function ZesaPage() {
               border: '1px solid var(--success)',
             }}
           >
-            <div style={{ color: 'var(--success)', fontWeight: '700' }}>✓ ZESA Token Generated (Simulated Demo)</div>
+            <div style={{ color: 'var(--success)', fontWeight: '700' }}>
+              {user?.simulated_mode === false ? '✓ ZESA Token Generated' : '✓ ZESA Token Generated (Simulated Demo)'}
+            </div>
             <div
               style={{
                 fontFamily: 'monospace',

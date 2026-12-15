@@ -49,7 +49,18 @@ def _load_storage_key() -> bytes:
 def _parse_cors_origins() -> List[str]:
     raw = os.getenv(
         "CORS_ORIGINS",
-        "http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:3000,http://localhost:3000",
+        ",".join(
+            [
+                "http://127.0.0.1:8000",
+                "http://localhost:8000",
+                "http://127.0.0.1:3000",
+                "http://localhost:3000",
+                "https://localhost",
+                "http://localhost",
+                "capacitor://localhost",
+                "ionic://localhost",
+            ]
+        ),
     )
     return [origin.strip() for origin in raw.split(",") if origin.strip()]
 
@@ -95,6 +106,7 @@ class AppConfig(BaseModel):
         os.getenv("HOT_ENV", "development").strip().lower() == "production"
     )
     CORS_ORIGINS: List[str] = _parse_cors_origins()
+    TRUST_PROXY_HEADERS: bool = os.getenv("TRUST_PROXY_HEADERS", "false").lower() == "true"
     EXPOSE_API_DOCS: bool = os.getenv("EXPOSE_API_DOCS", "true").lower() == "true"
 
     @property

@@ -26,6 +26,8 @@ class TransactionCategory(str, Enum):
     PAYMENT = "PAYMENT"
     VOUCHER = "VOUCHER"
     DEPOSIT = "DEPOSIT"
+    TRANSFER_OUT = "TRANSFER_OUT"
+    TRANSFER_IN = "TRANSFER_IN"
 
 
 class TransactionRecord(BaseModel):
