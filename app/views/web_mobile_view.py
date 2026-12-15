@@ -8,7 +8,7 @@ for both the Classic Mobile Shell (/) and the React SPA (/app).
 import html
 import re
 import threading
-from typing import Any, Dict, Optional
+from typing import Dict, Optional
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -50,6 +50,40 @@ def _get_user_online(user_id: int) -> bool:
 def _set_user_online(user_id: int, online: bool) -> None:
     with _CONNECTIVITY_LOCK:
         _USER_ONLINE_STATE[user_id] = online
+
+
+class AirtimeRechargePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone_number: str = Field(..., min_length=7, max_length=20)
+    amount: float = Field(..., gt=0)
+    currency: str = Field(
+        default="USD",
+        pattern="^(USD|ZWG|usd|zwg)$",
+    )
+    idempotency_key: Optional[str] = Field(default=None, max_length=64)
+
+
+class BundleRechargePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bundle_id: str = Field(..., min_length=1, max_length=64)
+    phone_number: str = Field(..., min_length=7, max_length=20)
+    currency: str = Field(default="USD", pattern="^(USD|ZWG|usd|zwg)$")
+    idempotency_key: Optional[str] = Field(default=None, max_length=64)
+
+  
+
+class BundleRechargePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    bundle_id: str = Field(..., min_length=1, max_length=64)
+    phone_number: str = Field(..., min_length=7, max_length=20)
+    currency: str = Field(
+        default="USD",
+        pattern="^(USD|ZWG|usd|zwg)$",
+    )
+    idempotency_key: Optional[str] = Field(default=None, max_length=64)
 
 
 class ZesaPurchasePayload(BaseModel):
